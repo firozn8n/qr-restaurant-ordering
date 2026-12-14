@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Menu</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #faf6f0; color: #222; padding-bottom: 100px; }
+    header { background: #c2410c; color: #fff; padding: 16px; }
+    header h1 { margin: 0; font-size: 20px; }
+    header p { margin: 4px 0 0; opacity: .9; font-size: 14px; }
+    .dish { display: flex; align-items: center; gap: 12px; background: #fff; margin: 12px; padding: 12px; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+    .emoji { font-size: 36px; }
+    .info { flex: 1; }
+    .name { font-weight: 600; }
+    .price { color: #666; font-size: 14px; }
+    .qty { display: flex; align-items: center; gap: 10px; }
+    .qty button { width: 34px; height: 34px; border: none; border-radius: 50%; background: #c2410c; color: #fff; font-size: 20px; cursor: pointer; }
+    .qty span { min-width: 20px; text-align: center; font-weight: 600; }
+    #bar { position: fixed; bottom: 0; left: 0; right: 0; background: #fff; padding: 12px 16px; box-shadow: 0 -2px 8px rgba(0,0,0,.15); display: flex; justify-content: space-between; align-items: center; }
+    #order { background: #15803d; color: #fff; border: none; padding: 12px 20px; border-radius: 10px; font-size: 16px; cursor: pointer; }
+    #order:disabled { background: #aaa; }
+    #done { display: none; text-align: center; padding: 40px 20px; }
+    #done h2 { color: #15803d; }
+    #statusText { margin-top: 24px; font-size: 20px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Our Menu</h1>
+    <p id="tableInfo"></p>
+  </header>
+
+  <div id="menu"></div>
+
+  <div id="done">
+    <h2>Order placed! ✅</h2>
+    <p id="doneText"></p>
+    <h3 id="statusText">⏳ Waiting for the kitchen...</h3>
+  </div>
+
+  <div id="bar">
+    <div><strong>Total: ₹<span id="total">0</span></strong></div>
+    <button id="order" disabled>Place order</button>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const table = location.pathname.split("/")[2] || "1";
+    document.getElementById("tableInfo").textContent = "Table " + table;
+
+    let menu = [];
+    const cart = {}; // dish id -> quantity
+    let myOrderId = null;
+
+    async function loadMenu() {
+      const res = await fetch("/api/menu");
+      menu = await res.json();
+      render();
+    }
+
+    function render() {
+      const box = document.getElementById("menu");
+      box.innerHTML = "";
+      menu.forEach((dish) => {
+        const qty = cart[dish.id] || 0;
+        const div = document.createElement("div");
+        div.className = "dish";
+        div.innerHTML = `
+          <div class="emoji">${dish.emoji}</div>
+          <div class="info">
+            <div class="name">${dish.name}</div>
+            <div class="price">₹${dish.price}</div>
+          </div>
+          <div class="qty">
+            <button data-id="${dish.id}" data-d="-1">−</button>
+            <span>${qty}</span>
+            <button data-id="${dish.id}" data-d="1">+</button>
+          </div>`;
+        box.appendChild(div);
+      });
+
+      const total = menu.reduce((sum, d) => sum + d.price * (cart[d.id] || 0), 0);
+      document.getElementById("total").textContent = total;
+      document.getElementById("order").disabled = total === 0;
+    }
+
+    document.getElementById("menu").addEventListener("click", (e) => {
+      const btn = e.target.closest("button");
+      if (!btn) return;
+      const id = Number(btn.dataset.id);
+      const change = Number(btn.dataset.d);
+      cart[id] = Math.max(0, (cart[id] || 0) + change);
+      render();
+    });
+
+    document.getElementById("order").addEventListener("click", async () => {
+      const btn = document.getElementById("order");
+      btn.disabled = true; // stops double taps
+      const items = Object.keys(cart)
+        .filter((id) => cart[id] > 0)
+        .map((id) => ({ id: Number(id), qty: cart[id] }));
+
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ table, items }),
+      });
+      const order = await res.json();
+
+      if (res.ok) {
+        myOrderId = order.id;
+        document.getElementById("menu").style.display = "none";
+        document.getElementById("bar").style.display = "none";
+        document.getElementById("done").style.display = "block";
+        document.getElementById("doneText").textContent =
+          "Order #" + order.id + " for table " + table + ", total ₹" + order.total;
+      } else {
+        alert("Something went wrong. Please try again.");
+        btn.disabled = false;
+      }
+    });
+
+    // Live status from the kitchen
+    const socket = io();
+    const messages = {
+      new: "⏳ Waiting for the kitchen...",
+      preparing: "👨‍🍳 Your food is being prepared",
+      ready: "✅ Ready! A waiter is bringing it to you",
+      served: "🍽️ Enjoy your meal!",
+    };
+
+    socket.on("order-updated", (order) => {
+      if (order.id === myOrderId) {
+        document.getElementById("statusText").textContent = messages[order.status];
+      }
+    });
+
+    loadMenu();
+  </script>
+</body>
+</html>

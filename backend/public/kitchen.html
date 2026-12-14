@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kitchen</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #1c1917; color: #fff; }
+    header { padding: 16px 20px; background: #292524; font-size: 22px; font-weight: 700; }
+    #orders { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; padding: 16px; }
+    .card { background: #fff; color: #222; border-radius: 12px; padding: 14px; border-top: 8px solid #dc2626; }
+    .card.preparing { border-top-color: #f59e0b; }
+    .card.ready { border-top-color: #16a34a; }
+    .top { display: flex; justify-content: space-between; font-weight: 700; font-size: 18px; }
+    .badge { font-size: 12px; text-transform: uppercase; padding: 3px 8px; border-radius: 20px; background: #eee; }
+    ul { padding-left: 18px; margin: 10px 0; }
+    li { margin: 4px 0; font-size: 16px; }
+    .total { color: #666; font-size: 14px; margin-bottom: 10px; }
+    button { width: 100%; padding: 10px; border: none; border-radius: 8px; font-size: 16px; color: #fff; cursor: pointer; }
+    .b-prep { background: #f59e0b; }
+    .b-ready { background: #16a34a; }
+    .b-served { background: #475569; }
+    #empty { text-align: center; padding: 60px; color: #a8a29e; }
+  </style>
+</head>
+<body>
+  <header>👨‍🍳 Kitchen</header>
+  <div id="empty">Waiting for orders...</div>
+  <div id="orders"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    let orders = [];
+
+    async function load() {
+      const res = await fetch("/api/orders");
+      orders = await res.json();
+      render();
+    }
+
+    function render() {
+      const box = document.getElementById("orders");
+      box.innerHTML = "";
+      const active = orders.filter((o) => o.status !== "served");
+      document.getElementById("empty").style.display = active.length ? "none" : "block";
+
+      active.forEach((o) => {
+        const next = { new: "preparing", preparing: "ready", ready: "served" }[o.status];
+        const label = { new: "Start preparing", preparing: "Mark ready", ready: "Mark served" }[o.status];
+        const cls = { new: "b-prep", preparing: "b-ready", ready: "b-served" }[o.status];
+        const div = document.createElement("div");
+        div.className = "card " + o.status;
+        div.innerHTML = `
+          <div class="top"><span>Table ${o.table}</span><span class="badge">${o.status}</span></div>
+          <ul>${o.items.map((i) => `<li>${i.qty} × ${i.name}</li>`).join("")}</ul>
+          <div class="total">Order #${o.id} · ₹${o.total}</div>
+          <button class="${cls}" data-id="${o.id}" data-next="${next}">${label}</button>`;
+        box.appendChild(div);
+      });
+    }
+
+    document.getElementById("orders").addEventListener("click", async (e) => {
+      const btn = e.target.closest("button");
+      if (!btn) return;
+      await fetch("/api/orders/" + btn.dataset.id + "/status", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: btn.dataset.next }),
+      });
+    });
+
+    socket.on("new-order", (order) => {
+      orders.push(order);
+      render();
+    });
+
+    socket.on("order-updated", (order) => {
+      const i = orders.findIndex((o) => o.id === order.id);
+      if (i >= 0) orders[i] = order;
+      render();
+    });
+
+    load();
+  </script>
+</body>
+</html>
