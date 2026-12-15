@@ -1,3 +1,4 @@
+require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const path = require("path");
@@ -72,6 +73,22 @@ const menu = [
 
 const STATUSES = ["new", "preparing", "ready", "served"];
 
+// Tell n8n about a new order. Never blocks or breaks the order itself.
+async function notifyN8n(order) {
+  const url = process.env.N8N_WEBHOOK_URL;
+  if (!url) return;
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(order),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) console.log("n8n replied with status", res.status);
+  } catch (err) {
+    console.log("Could not reach n8n:", err.message);
+  }
+}
 // ---------- Routes ----------
 app.get("/api/menu", (req, res) => res.json(menu));
 
@@ -127,7 +144,7 @@ app.post("/api/orders", (req, res) => {
   console.log("New order:", JSON.stringify(order));
 
   io.emit("new-order", order);
-  res.json(order);
+  notifyN8n(order);
 });
 
 // Kitchen changes the status
