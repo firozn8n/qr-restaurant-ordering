@@ -6,7 +6,7 @@
   <title>Menu</title>
   <style>
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: system-ui, sans-serif; background: #faf6f0; color: #222; padding-bottom: 100px; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #faf6f0; color: #222; padding-bottom: 130px; }
     header { background: #c2410c; color: #fff; padding: 16px; }
     header h1 { margin: 0; font-size: 20px; }
     header p { margin: 4px 0 0; opacity: .9; font-size: 14px; }
@@ -18,12 +18,19 @@
     .qty { display: flex; align-items: center; gap: 10px; }
     .qty button { width: 34px; height: 34px; border: none; border-radius: 50%; background: #c2410c; color: #fff; font-size: 20px; cursor: pointer; }
     .qty span { min-width: 20px; text-align: center; font-weight: 600; }
-    #bar { position: fixed; bottom: 0; left: 0; right: 0; background: #fff; padding: 12px 16px; box-shadow: 0 -2px 8px rgba(0,0,0,.15); display: flex; justify-content: space-between; align-items: center; }
-    #order { background: #15803d; color: #fff; border: none; padding: 12px 20px; border-radius: 10px; font-size: 16px; cursor: pointer; }
-    #order:disabled { background: #aaa; }
-    #done { display: none; text-align: center; padding: 40px 20px; }
-    #done h2 { color: #15803d; }
-    #statusText { margin-top: 24px; font-size: 20px; }
+    #bar { position: fixed; bottom: 0; left: 0; right: 0; background: #fff; padding: 10px 16px 14px; box-shadow: 0 -2px 8px rgba(0,0,0,.15); }
+    .totalrow { margin-bottom: 8px; font-size: 18px; }
+    .btns { display: flex; gap: 10px; }
+    .pay { flex: 1; border: none; padding: 13px 8px; border-radius: 10px; font-size: 15px; color: #fff; cursor: pointer; background: #15803d; }
+    .pay.upi { background: #1d4ed8; }
+    .pay:disabled { background: #aaa; }
+    #done { display: none; text-align: center; padding: 30px 20px; }
+    #done h2 { color: #15803d; margin-bottom: 4px; }
+    #statusText { margin-top: 20px; font-size: 20px; }
+    #payBox { margin: 24px auto 0; max-width: 380px; background: #fff; border-radius: 12px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+    #payText { font-size: 17px; font-weight: 600; }
+    #upiBtn { display: inline-block; margin-top: 12px; background: #1d4ed8; color: #fff; text-decoration: none; padding: 12px 18px; border-radius: 10px; font-size: 16px; }
+    #payNote { color: #666; font-size: 14px; margin-top: 10px; }
   </style>
 </head>
 <body>
@@ -38,11 +45,19 @@
     <h2>Order placed! ✅</h2>
     <p id="doneText"></p>
     <h3 id="statusText">⏳ Waiting for the kitchen...</h3>
+    <div id="payBox">
+      <div id="payText"></div>
+      <a id="upiBtn" href="#" style="display:none">📱 Open UPI app</a>
+      <div id="payNote"></div>
+    </div>
   </div>
 
   <div id="bar">
-    <div><strong>Total: ₹<span id="total">0</span></strong></div>
-    <button id="order" disabled>Place order</button>
+    <div class="totalrow"><strong>Total: ₹<span id="total">0</span></strong></div>
+    <div class="btns">
+      <button id="payCash" class="pay" disabled>💵 Pay cash</button>
+      <button id="payUpi" class="pay upi" disabled>📱 Pay by UPI</button>
+    </div>
   </div>
 
   <script src="/socket.io/socket.io.js"></script>
@@ -51,12 +66,18 @@
     document.getElementById("tableInfo").textContent = "Table " + table;
 
     let menu = [];
+    let config = { upiId: "", upiName: "Restaurant" };
     const cart = {}; // dish id -> quantity
     let myOrderId = null;
 
     async function loadMenu() {
       const res = await fetch("/api/menu");
       menu = await res.json();
+      try {
+        const c = await fetch("/api/config");
+        config = await c.json();
+      } catch (e) {}
+      if (!config.upiId) document.getElementById("payUpi").style.display = "none";
       render();
     }
 
@@ -83,7 +104,8 @@
 
       const total = menu.reduce((sum, d) => sum + d.price * (cart[d.id] || 0), 0);
       document.getElementById("total").textContent = total;
-      document.getElementById("order").disabled = total === 0;
+      document.getElementById("payCash").disabled = total === 0;
+      document.getElementById("payUpi").disabled = total === 0;
     }
 
     document.getElementById("menu").addEventListener("click", (e) => {
@@ -95,34 +117,71 @@
       render();
     });
 
-    document.getElementById("order").addEventListener("click", async () => {
-      const btn = document.getElementById("order");
-      btn.disabled = true; // stops double taps
+    function showPayment(order) {
+      const payText = document.getElementById("payText");
+      const upiBtn = document.getElementById("upiBtn");
+      const payNote = document.getElementById("payNote");
+
+      if (order.payMethod === "upi") {
+        payText.textContent = "📱 Pay ₹" + order.total + " by UPI";
+        const link =
+          "upi://pay?pa=" + encodeURIComponent(config.upiId) +
+          "&pn=" + encodeURIComponent(config.upiName) +
+          "&am=" + order.total +
+          "&cu=INR&tn=" + encodeURIComponent("Order " + order.id + " Table " + order.table);
+        upiBtn.href = link;
+        upiBtn.style.display = "inline-block";
+        payNote.textContent =
+          "UPI ID: " + config.upiId + ". Your order is already with the kitchen.";
+        return;
+      }
+
+      upiBtn.style.display = "none";
+      if (order.paymentStatus === "paid") {
+        payText.textContent = "✅ Payment received. Thank you!";
+        payNote.textContent = "";
+      } else {
+        payText.textContent = "💵 Please pay ₹" + order.total + " in cash at the counter";
+        payNote.textContent = "The waiter will confirm your payment.";
+      }
+    }
+
+    async function placeOrder(payMethod) {
+      const cashBtn = document.getElementById("payCash");
+      const upiBtn = document.getElementById("payUpi");
+      cashBtn.disabled = true; // stops double taps
+      upiBtn.disabled = true;
+
       const items = Object.keys(cart)
         .filter((id) => cart[id] > 0)
         .map((id) => ({ id: Number(id), qty: cart[id] }));
 
-      const res = await fetch("/api/orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ table, items }),
-      });
-      const order = await res.json();
+      try {
+        const res = await fetch("/api/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ table, items, payMethod }),
+        });
+        const order = await res.json();
+        if (!res.ok) throw new Error("failed");
 
-      if (res.ok) {
         myOrderId = order.id;
         document.getElementById("menu").style.display = "none";
         document.getElementById("bar").style.display = "none";
         document.getElementById("done").style.display = "block";
         document.getElementById("doneText").textContent =
           "Order #" + order.id + " for table " + table + ", total ₹" + order.total;
-      } else {
+        showPayment(order);
+      } catch (e) {
         alert("Something went wrong. Please try again.");
-        btn.disabled = false;
+        render();
       }
-    });
+    }
 
-    // Live status from the kitchen
+    document.getElementById("payCash").addEventListener("click", () => placeOrder("cash"));
+    document.getElementById("payUpi").addEventListener("click", () => placeOrder("upi"));
+
+    // Live updates from the kitchen and cashier
     const socket = io();
     const messages = {
       new: "⏳ Waiting for the kitchen...",
@@ -134,6 +193,7 @@
     socket.on("order-updated", (order) => {
       if (order.id === myOrderId) {
         document.getElementById("statusText").textContent = messages[order.status];
+        showPayment(order);
       }
     });
 

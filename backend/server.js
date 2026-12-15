@@ -35,7 +35,15 @@ db.exec(`
   );
 `);
 
-// Turn a database row into the shape the screens expect
+// Upgrade older databases: add payment columns if they are missing
+const orderCols = db.prepare("PRAGMA table_info(orders)").all().map((c) => c.name);
+if (!orderCols.includes("pay_method")) {
+  db.exec("ALTER TABLE orders ADD COLUMN pay_method TEXT NOT NULL DEFAULT 'cash'");
+}
+if (!orderCols.includes("payment_status")) {
+  db.exec("ALTER TABLE orders ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'unpaid'");
+}
+
 function formatOrder(row) {
   const items = db
     .prepare("SELECT name, qty, price FROM order_items WHERE order_id = ?")
@@ -46,15 +54,21 @@ function formatOrder(row) {
     items,
     total: row.total,
     status: row.status,
+    payMethod: row.pay_method,
+    paymentStatus: row.payment_status,
     createdAt: row.created_at,
   };
 }
 
-// Save an order and its items together (all or nothing)
-const saveOrder = db.transaction((table, total, lines) => {
+// Save an order and its items together (all or nothing).
+// UPI orders count as paid: the shop's soundbox is the confirmation.
+const saveOrder = db.transaction((table, total, payMethod, lines) => {
+  const payStatus = payMethod === "upi" ? "paid" : "unpaid";
   const result = db
-    .prepare("INSERT INTO orders (table_no, total) VALUES (?, ?)")
-    .run(table, total);
+    .prepare(
+      "INSERT INTO orders (table_no, total, pay_method, payment_status) VALUES (?, ?, ?, ?)"
+    )
+    .run(table, total, payMethod, payStatus);
   const orderId = Number(result.lastInsertRowid);
   const insertItem = db.prepare(
     "INSERT INTO order_items (order_id, name, qty, price) VALUES (?, ?, ?, ?)"
@@ -63,7 +77,7 @@ const saveOrder = db.transaction((table, total, lines) => {
   return orderId;
 });
 
-// ---------- Menu (still in code; we can move it to the database later) ----------
+// ---------- Menu ----------
 const menu = [
   { id: 1, name: "Kerala Meals", price: 120, emoji: "🍛" },
   { id: 2, name: "Parotta", price: 15, emoji: "🫓" },
@@ -72,6 +86,8 @@ const menu = [
 ];
 
 const STATUSES = ["new", "preparing", "ready", "served"];
+const PAY_METHODS = ["cash", "upi"];
+const PAY_STATUSES = ["unpaid", "paid"];
 
 // Tell n8n about a new order. Never blocks or breaks the order itself.
 async function notifyN8n(order) {
@@ -89,39 +105,50 @@ async function notifyN8n(order) {
     console.log("Could not reach n8n:", err.message);
   }
 }
+
 // ---------- Routes ----------
 app.get("/api/menu", (req, res) => res.json(menu));
+
+// Public payment details the guest page needs (a UPI ID is meant to be shared)
+app.get("/api/config", (req, res) => {
+  res.json({
+    upiId: process.env.UPI_ID || "",
+    upiName: process.env.UPI_NAME || "Restaurant",
+  });
+});
 
 // QR code URL: /t/5 opens the menu for table 5
 app.get("/t/:table", (req, res) => {
   res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
-// Kitchen screen
 app.get("/kitchen", (req, res) => {
   res.sendFile(path.join(__dirname, "public", "kitchen.html"));
 });
 
-// Kitchen loads all active orders when the page opens
+// Kitchen/cashier loads everything still open
 app.get("/api/orders", (req, res) => {
   const rows = db
-    .prepare("SELECT * FROM orders WHERE status != 'served' ORDER BY id")
+    .prepare(
+      "SELECT * FROM orders WHERE NOT (status = 'served' AND payment_status = 'paid') ORDER BY id"
+    )
     .all();
   res.json(rows.map(formatOrder));
 });
 
 app.get("/api/orders/:id", (req, res) => {
-  const row = db
-    .prepare("SELECT * FROM orders WHERE id = ?")
-    .get(Number(req.params.id));
+  const row = db.prepare("SELECT * FROM orders WHERE id = ?").get(Number(req.params.id));
   if (!row) return res.status(404).json({ error: "Not found" });
   res.json(formatOrder(row));
 });
 
 app.post("/api/orders", (req, res) => {
-  const { table, items } = req.body;
+  const { table, items, payMethod } = req.body;
   if (!table || !Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: "Invalid order" });
+  }
+  if (!PAY_METHODS.includes(payMethod)) {
+    return res.status(400).json({ error: "Invalid payment method" });
   }
 
   // The server calculates the price itself and never trusts the phone
@@ -137,17 +164,16 @@ app.post("/api/orders", (req, res) => {
     lines.push({ name: dish.name, qty, price: dish.price });
   }
 
-  const orderId = saveOrder(String(table), total, lines);
-  const order = formatOrder(
-    db.prepare("SELECT * FROM orders WHERE id = ?").get(orderId)
-  );
+  const orderId = saveOrder(String(table), total, payMethod, lines);
+  const order = formatOrder(db.prepare("SELECT * FROM orders WHERE id = ?").get(orderId));
   console.log("New order:", JSON.stringify(order));
 
   io.emit("new-order", order);
   notifyN8n(order);
+  res.json(order);
 });
 
-// Kitchen changes the status
+// Kitchen changes the food status
 app.patch("/api/orders/:id/status", (req, res) => {
   const id = Number(req.params.id);
   const { status } = req.body;
@@ -160,6 +186,24 @@ app.patch("/api/orders/:id/status", (req, res) => {
   db.prepare("UPDATE orders SET status = ? WHERE id = ?").run(status, id);
   const order = formatOrder(db.prepare("SELECT * FROM orders WHERE id = ?").get(id));
   console.log("Order", id, "is now", status);
+
+  io.emit("order-updated", order);
+  res.json(order);
+});
+
+// Cashier confirms a cash payment
+app.patch("/api/orders/:id/payment", (req, res) => {
+  const id = Number(req.params.id);
+  const { status } = req.body;
+  const row = db.prepare("SELECT * FROM orders WHERE id = ?").get(id);
+  if (!row) return res.status(404).json({ error: "Not found" });
+  if (!PAY_STATUSES.includes(status)) {
+    return res.status(400).json({ error: "Invalid payment status" });
+  }
+
+  db.prepare("UPDATE orders SET payment_status = ? WHERE id = ?").run(status, id);
+  const order = formatOrder(db.prepare("SELECT * FROM orders WHERE id = ?").get(id));
+  console.log("Order", id, "payment is now", status);
 
   io.emit("order-updated", order);
   res.json(order);
