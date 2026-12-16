@@ -15,7 +15,7 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
 
 // ---------- Database ----------
-const db = new Database(path.join(__dirname, "restaurant.db"));
+const db = new Database(process.env.DB_PATH || path.join(__dirname, "restaurant.db"));
 db.pragma("journal_mode = WAL");
 
 db.exec(`
