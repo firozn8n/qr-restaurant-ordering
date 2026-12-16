@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Menu editor</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #faf6f0; color: #222; padding-bottom: 60px; }
+    header { background: #c2410c; color: #fff; padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    header h1 { margin: 0; font-size: 20px; }
+    header nav a { color: #fff; margin-left: 14px; font-size: 14px; }
+    main { max-width: 720px; margin: 0 auto; padding: 12px; }
+    .panel { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+    .panel h2 { margin: 0 0 10px; font-size: 16px; }
+    input, select { font: inherit; padding: 9px; border: 1px solid #ccc; border-radius: 8px; background: #fff; min-width: 0; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+    .row > input[type=text], .row > input[type=number], .row > select { flex: 1 1 110px; }
+    button { font: inherit; padding: 9px 14px; border: 0; border-radius: 8px; cursor: pointer; background: #c2410c; color: #fff; }
+    button.light { background: #eee; color: #333; }
+    button.danger { background: #fee2e2; color: #b91c1c; }
+    .card { display: flex; gap: 12px; background: #fff; border-radius: 12px; padding: 12px; margin-bottom: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+    .card.hidden { opacity: .65; }
+    .thumb { width: 92px; flex: 0 0 92px; text-align: center; cursor: pointer; }
+    .thumb .pic { width: 92px; height: 92px; border-radius: 10px; background: #f3ece2; overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 34px; }
+    .thumb .pic img { width: 100%; height: 100%; object-fit: cover; }
+    .thumb small { display: block; margin-top: 4px; color: #c2410c; font-size: 12px; }
+    .fields { flex: 1; min-width: 0; }
+    .fields > input[data-f=name] { width: 100%; font-weight: 600; }
+    .checks { display: flex; gap: 14px; flex-wrap: wrap; font-size: 14px; }
+    .checks label { display: flex; align-items: center; gap: 5px; }
+    #toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); background: #15803d; color: #fff; padding: 10px 16px; border-radius: 999px; font-size: 14px; display: none; z-index: 10; }
+    #toast.err { background: #b91c1c; }
+    .hint { color: #666; font-size: 13px; margin: 6px 0 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Menu editor</h1>
+    <nav><a href="/kitchen">Kitchen</a><a href="/logout">Log out</a></nav>
+  </header>
+
+  <main>
+    <div class="panel">
+      <h2>Add a dish</h2>
+      <div class="row">
+        <input type="text" id="newName" placeholder="Dish name" maxlength="60">
+      </div>
+      <div class="row">
+        <input type="number" id="newPrice" placeholder="Price (₹)" inputmode="numeric" min="1">
+        <input type="text" id="newCat" list="catList" placeholder="Category" maxlength="30">
+        <select id="newVeg"><option value="1">Veg</option><option value="0">Non-veg</option></select>
+        <button id="addBtn">Add dish</button>
+      </div>
+      <p class="hint">After adding, tap the photo box on the dish to upload a picture. Categories show on the guest menu in the order they were first created.</p>
+    </div>
+
+    <datalist id="catList"></datalist>
+    <div id="list"></div>
+  </main>
+
+  <div id="toast"></div>
+
+  <script>
+    let items = [];
+    let toastTimer = null;
+
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, (c) =>
+        ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
+      );
+    }
+
+    function toast(msg, isError) {
+      const t = document.getElementById("toast");
+      t.textContent = msg;
+      t.className = isError ? "err" : "";
+      t.style.display = "block";
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => (t.style.display = "none"), 2200);
+    }
+
+    async function api(method, url, body, rawBlob) {
+      const opts = { method, headers: {} };
+      if (rawBlob) {
+        opts.headers["Content-Type"] = "image/jpeg";
+        opts.body = rawBlob;
+      } else if (body !== undefined) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(url, opts);
+      if (res.status === 401) {
+        location.href = "/login?next=/admin";
+        throw new Error("Please log in");
+      }
+      let data = {};
+      try { data = await res.json(); } catch (e) {}
+      if (!res.ok) throw new Error(data.error || "Request failed");
+      return data;
+    }
+
+    function resizeToJpeg(file, maxSide) {
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+          const w = Math.round(img.width * scale);
+          const h = Math.round(img.height * scale);
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#fff";
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          canvas.toBlob(
+            (blob) => {
+              URL.revokeObjectURL(url);
+              blob ? resolve(blob) : reject(new Error("Could not process the photo"));
+            },
+            "image/jpeg",
+            0.82
+          );
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          reject(new Error("Could not read that image"));
+        };
+        img.src = url;
+      });
+    }
+
+    function render() {
+      const cats = [...new Set(items.map((d) => d.category))];
+      document.getElementById("catList").innerHTML = cats
+        .map((c) => `<option value="${esc(c)}">`)
+        .join("");
+
+      const list = document.getElementById("list");
+      if (items.length === 0) {
+        list.innerHTML = '<div class="panel">No dishes yet. Add the first one above.</div>';
+        return;
+      }
+      list.innerHTML = items
+        .map(
+          (d) => `
+        <div class="card${d.active ? "" : " hidden"}" data-id="${d.id}">
+          <label class="thumb">
+            <div class="pic">${d.photo ? `<img src="${esc(d.photo)}" alt="">` : "📷"}</div>
+            <small>${d.photo ? "Change photo" : "Add photo"}</small>
+            <input type="file" accept="image/*" data-photo hidden>
+          </label>
+          <div class="fields">
+            <input type="text" data-f="name" value="${esc(d.name)}" maxlength="60">
+            <div class="row">
+              <input type="number" data-f="price" value="${d.price}" inputmode="numeric" min="1">
+              <input type="text" data-f="category" list="catList" value="${esc(d.category)}" maxlength="30">
+              <select data-f="veg">
+                <option value="1"${d.veg ? " selected" : ""}>Veg</option>
+                <option value="0"${d.veg ? "" : " selected"}>Non-veg</option>
+              </select>
+            </div>
+            <div class="row checks">
+              <label><input type="checkbox" data-f="available"${d.available ? " checked" : ""}> Available</label>
+              <label><input type="checkbox" data-f="active"${d.active ? " checked" : ""}> Show on menu</label>
+            </div>
+            <div class="row">
+              ${d.photo ? '<button class="light" data-act="rmphoto">Remove photo</button>' : ""}
+              <button class="danger" data-act="delete">Delete dish</button>
+            </div>
+          </div>
+        </div>`
+        )
+        .join("");
+    }
+
+    async function load() {
+      try {
+        items = await api("GET", "/api/admin/menu");
+        render();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    }
+
+    function replaceItem(updated) {
+      const i = items.findIndex((d) => d.id === updated.id);
+      if (i >= 0) items[i] = updated;
+    }
+
+    // Save a field as soon as it is changed
+    document.getElementById("list").addEventListener("change", async (e) => {
+      const card = e.target.closest(".card");
+      if (!card) return;
+      const id = Number(card.dataset.id);
+
+      if (e.target.matches("[data-photo]")) {
+        const file = e.target.files[0];
+        if (!file) return;
+        try {
+          toast("Uploading photo...");
+          const blob = await resizeToJpeg(file, 800);
+          replaceItem(await api("PUT", "/api/admin/menu/" + id + "/photo", undefined, blob));
+          toast("Photo saved");
+        } catch (err) {
+          toast(err.message, true);
+        }
+        render();
+        return;
+      }
+
+      const field = e.target.dataset.f;
+      if (!field) return;
+      let value;
+      if (e.target.type === "checkbox") value = e.target.checked;
+      else if (field === "veg") value = e.target.value === "1";
+      else value = e.target.value;
+
+      try {
+        replaceItem(await api("PATCH", "/api/admin/menu/" + id, { [field]: value }));
+        toast("Saved");
+      } catch (err) {
+        toast(err.message, true);
+      }
+      render();
+    });
+
+    document.getElementById("list").addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-act]");
+      if (!btn) return;
+      const card = btn.closest(".card");
+      const id = Number(card.dataset.id);
+      const dish = items.find((d) => d.id === id);
+      try {
+        if (btn.dataset.act === "delete") {
+          if (!confirm('Delete "' + dish.name + '"? Past orders are not affected.')) return;
+          await api("DELETE", "/api/admin/menu/" + id);
+          items = items.filter((d) => d.id !== id);
+          toast("Deleted");
+        } else if (btn.dataset.act === "rmphoto") {
+          replaceItem(await api("DELETE", "/api/admin/menu/" + id + "/photo"));
+          toast("Photo removed");
+        }
+      } catch (err) {
+        toast(err.message, true);
+      }
+      render();
+    });
+
+    document.getElementById("addBtn").addEventListener("click", async () => {
+      const name = document.getElementById("newName").value;
+      const price = document.getElementById("newPrice").value;
+      const category = document.getElementById("newCat").value || "Other";
+      const veg = document.getElementById("newVeg").value === "1";
+      try {
+        const created = await api("POST", "/api/admin/menu", { name, price, category, veg });
+        items.push(created);
+        document.getElementById("newName").value = "";
+        document.getElementById("newPrice").value = "";
+        toast("Dish added");
+        render();
+        window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+
+    load();
+  </script>
+</body>
+</html>

@@ -10,14 +10,26 @@
     header { background: #c2410c; color: #fff; padding: 16px; }
     header h1 { margin: 0; font-size: 20px; }
     header p { margin: 4px 0 0; opacity: .9; font-size: 14px; }
-    .dish { display: flex; align-items: center; gap: 12px; background: #fff; margin: 12px; padding: 12px; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
-    .emoji { font-size: 36px; }
-    .info { flex: 1; }
-    .name { font-weight: 600; }
-    .price { color: #666; font-size: 14px; }
+    #cats { position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; overflow-x: auto; padding: 10px 12px; background: #faf6f0; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+    #cats button { flex: 0 0 auto; border: 1px solid #c2410c; background: #fff; color: #c2410c; padding: 7px 14px; border-radius: 999px; font-size: 14px; cursor: pointer; }
+    h2.cat { margin: 18px 14px 4px; font-size: 18px; scroll-margin-top: 60px; }
+    .dish { display: flex; align-items: center; gap: 12px; background: #fff; margin: 10px 12px; padding: 12px; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+    .pic { width: 76px; height: 76px; flex: 0 0 76px; border-radius: 10px; overflow: hidden; background: #f3ece2; display: flex; align-items: center; justify-content: center; font-size: 34px; }
+    .pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .info { flex: 1; min-width: 0; }
+    .name { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+    .price { color: #666; font-size: 14px; margin-top: 2px; }
+    .vegmark { flex: 0 0 14px; width: 14px; height: 14px; border: 2px solid #15803d; border-radius: 3px; display: inline-flex; align-items: center; justify-content: center; }
+    .vegmark::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #15803d; }
+    .vegmark.non { border-color: #b91c1c; }
+    .vegmark.non::after { background: #b91c1c; }
     .qty { display: flex; align-items: center; gap: 10px; }
     .qty button { width: 34px; height: 34px; border: none; border-radius: 50%; background: #c2410c; color: #fff; font-size: 20px; cursor: pointer; }
     .qty span { min-width: 20px; text-align: center; font-weight: 600; }
+    .dish.soldout { opacity: .6; }
+    .dish.soldout .pic img { filter: grayscale(1); }
+    .sold { color: #b91c1c; font-weight: 600; font-size: 13px; white-space: nowrap; }
+    #empty { text-align: center; color: #666; padding: 40px 20px; }
     #bar { position: fixed; bottom: 0; left: 0; right: 0; background: #fff; padding: 10px 16px 14px; box-shadow: 0 -2px 8px rgba(0,0,0,.15); }
     .totalrow { margin-bottom: 8px; font-size: 18px; }
     .btns { display: flex; gap: 10px; }
@@ -35,10 +47,11 @@
 </head>
 <body>
   <header>
-    <h1>Our Menu</h1>
+    <h1 id="shopName">Our Menu</h1>
     <p id="tableInfo"></p>
   </header>
 
+  <nav id="cats"></nav>
   <div id="menu"></div>
 
   <div id="done">
@@ -62,46 +75,117 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script>
-    const table = location.pathname.split("/")[2] || "1";
+    const table = decodeURIComponent(location.pathname.split("/")[2] || "1");
     document.getElementById("tableInfo").textContent = "Table " + table;
 
     let menu = [];
-    let config = { upiId: "", upiName: "Restaurant" };
+    let config = { upiId: "", upiName: "Restaurant", name: "Our Menu" };
     const cart = {}; // dish id -> quantity
     let myOrderId = null;
 
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, (c) =>
+        ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
+      );
+    }
+
+    function fallbackEmoji(category) {
+      const c = category.toLowerCase();
+      if (c.includes("biryani") || c.includes("rice") || c.includes("mandi")) return "🍛";
+      if (c.includes("drink") || c.includes("juice") || c.includes("tea") || c.includes("coffee")) return "🥤";
+      if (c.includes("bread") || c.includes("roti") || c.includes("parotta")) return "🫓";
+      if (c.includes("dessert") || c.includes("sweet")) return "🍮";
+      if (c.includes("start") || c.includes("snack")) return "🍢";
+      return "🍽️";
+    }
+
     async function loadMenu() {
-      const res = await fetch("/api/menu");
-      menu = await res.json();
+      try {
+        const res = await fetch("/api/menu");
+        menu = await res.json();
+      } catch (e) {
+        return;
+      }
       try {
         const c = await fetch("/api/config");
         config = await c.json();
       } catch (e) {}
+      document.getElementById("shopName").textContent = config.name || "Our Menu";
+      document.title = config.name || "Menu";
       if (!config.upiId) document.getElementById("payUpi").style.display = "none";
+
+      // Drop anything in the cart that is no longer orderable
+      for (const id of Object.keys(cart)) {
+        const dish = menu.find((d) => d.id === Number(id));
+        if (!dish || !dish.available) delete cart[id];
+      }
       render();
     }
 
     function render() {
       const box = document.getElementById("menu");
+      const nav = document.getElementById("cats");
       box.innerHTML = "";
+      nav.innerHTML = "";
+
+      if (menu.length === 0) {
+        box.innerHTML = '<div id="empty">The menu is not ready yet. Please ask a waiter.</div>';
+      }
+
+      // Group by category, in the order each category first appears
+      const groups = [];
       menu.forEach((dish) => {
-        const qty = cart[dish.id] || 0;
-        const div = document.createElement("div");
-        div.className = "dish";
-        div.innerHTML = `
-          <div class="emoji">${dish.emoji}</div>
-          <div class="info">
-            <div class="name">${dish.name}</div>
-            <div class="price">₹${dish.price}</div>
-          </div>
-          <div class="qty">
-            <button data-id="${dish.id}" data-d="-1">−</button>
-            <span>${qty}</span>
-            <button data-id="${dish.id}" data-d="1">+</button>
-          </div>`;
-        box.appendChild(div);
+        let g = groups.find((x) => x.name === dish.category);
+        if (!g) {
+          g = { name: dish.category, dishes: [] };
+          groups.push(g);
+        }
+        g.dishes.push(dish);
       });
 
+      groups.forEach((g, i) => {
+        const chip = document.createElement("button");
+        chip.textContent = g.name;
+        chip.addEventListener("click", () => {
+          document.getElementById("cat-" + i).scrollIntoView({ behavior: "smooth" });
+        });
+        nav.appendChild(chip);
+
+        const h = document.createElement("h2");
+        h.className = "cat";
+        h.id = "cat-" + i;
+        h.textContent = g.name;
+        box.appendChild(h);
+
+        g.dishes.forEach((dish) => {
+          const qty = cart[dish.id] || 0;
+          const div = document.createElement("div");
+          div.className = "dish" + (dish.available ? "" : " soldout");
+          const pic = dish.photo
+            ? `<img src="${esc(dish.photo)}" alt="" loading="lazy">`
+            : fallbackEmoji(dish.category);
+          const controls = dish.available
+            ? `<div class="qty">
+                 <button data-id="${dish.id}" data-d="-1">−</button>
+                 <span data-qty="${dish.id}">${qty}</span>
+                 <button data-id="${dish.id}" data-d="1">+</button>
+               </div>`
+            : '<div class="sold">Sold out</div>';
+          div.innerHTML = `
+            <div class="pic">${pic}</div>
+            <div class="info">
+              <div class="name"><span class="vegmark${dish.veg ? "" : " non"}"></span><span>${esc(dish.name)}</span></div>
+              <div class="price">₹${dish.price}</div>
+            </div>
+            ${controls}`;
+          box.appendChild(div);
+        });
+      });
+
+      updateTotal();
+    }
+
+    function updateTotal() {
       const total = menu.reduce((sum, d) => sum + d.price * (cart[d.id] || 0), 0);
       document.getElementById("total").textContent = total;
       document.getElementById("payCash").disabled = total === 0;
@@ -110,11 +194,13 @@
 
     document.getElementById("menu").addEventListener("click", (e) => {
       const btn = e.target.closest("button");
-      if (!btn) return;
+      if (!btn || !btn.dataset.id) return;
       const id = Number(btn.dataset.id);
       const change = Number(btn.dataset.d);
       cart[id] = Math.max(0, (cart[id] || 0) + change);
-      render();
+      const span = document.querySelector('[data-qty="' + id + '"]');
+      if (span) span.textContent = cart[id];
+      updateTotal();
     });
 
     function showPayment(order) {
@@ -163,10 +249,15 @@
           body: JSON.stringify({ table, items, payMethod }),
         });
         const order = await res.json();
-        if (!res.ok) throw new Error("failed");
+        if (!res.ok) {
+          alert(order.error || "Something went wrong. Please try again.");
+          await loadMenu();
+          return;
+        }
 
         myOrderId = order.id;
         document.getElementById("menu").style.display = "none";
+        document.getElementById("cats").style.display = "none";
         document.getElementById("bar").style.display = "none";
         document.getElementById("done").style.display = "block";
         document.getElementById("doneText").textContent =
@@ -174,14 +265,14 @@
         showPayment(order);
       } catch (e) {
         alert("Something went wrong. Please try again.");
-        render();
+        updateTotal();
       }
     }
 
     document.getElementById("payCash").addEventListener("click", () => placeOrder("cash"));
     document.getElementById("payUpi").addEventListener("click", () => placeOrder("upi"));
 
-    // Live updates from the kitchen and cashier
+    // Live updates from the kitchen, the cashier and the menu editor
     const socket = io();
     const messages = {
       new: "⏳ Waiting for the kitchen...",
@@ -195,6 +286,10 @@
         document.getElementById("statusText").textContent = messages[order.status];
         showPayment(order);
       }
+    });
+
+    socket.on("menu-updated", () => {
+      if (myOrderId === null) loadMenu();
     });
 
     loadMenu();

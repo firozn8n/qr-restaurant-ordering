@@ -1,5 +1,6 @@
 require("dotenv").config();
 const crypto = require("crypto");
+const fs = require("fs");
 const express = require("express");
 const cors = require("cors");
 const path = require("path");
@@ -11,6 +12,11 @@ const app = express();
 app.set("trust proxy", 1);
 const server = http.createServer(app);
 const io = new Server(server);
+
+// ---------- Storage locations ----------
+const DB_FILE = process.env.DB_PATH || path.join(__dirname, "restaurant.db");
+const PHOTO_DIR = process.env.PHOTO_DIR || path.join(path.dirname(DB_FILE), "photos");
+fs.mkdirSync(PHOTO_DIR, { recursive: true });
 
 // ---------- Staff PIN ----------
 const STAFF_PIN = process.env.STAFF_PIN || "";
@@ -69,7 +75,8 @@ function recordFailure(ip) {
   attempts.set(ip, a);
 }
 
-function loginPage(message) {
+function loginPage(message, next) {
+  const action = next === "/admin" ? "/login?next=/admin" : "/login";
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -90,11 +97,11 @@ function loginPage(message) {
 </style>
 </head>
 <body>
-<form method="POST" action="/login">
+<form method="POST" action="${action}">
   <h1>Staff login</h1>
   ${message ? `<p class="msg">${message}</p>` : ""}
   <input type="password" name="pin" placeholder="Enter PIN" autocomplete="current-password" autofocus>
-  <button type="submit">Open kitchen</button>
+  <button type="submit">${next === "/admin" ? "Open menu editor" : "Open kitchen"}</button>
 </form>
 </body>
 </html>`;
@@ -103,16 +110,21 @@ function loginPage(message) {
 app.use(cors());
 app.use(express.json());
 
-// The kitchen page must only be reached through /kitchen (which checks the PIN)
+// Staff pages must only be reached through their PIN-checked routes
 app.use((req, res, next) => {
   if (req.path === "/kitchen.html") return res.redirect("/kitchen");
+  if (req.path === "/admin.html") return res.redirect("/admin");
   next();
 });
 
+app.use(
+  "/photos",
+  express.static(PHOTO_DIR, { maxAge: "7d", immutable: true })
+);
 app.use(express.static(path.join(__dirname, "public")));
 
 // ---------- Database ----------
-const db = new Database(process.env.DB_PATH || path.join(__dirname, "restaurant.db"));
+const db = new Database(DB_FILE);
 db.pragma("journal_mode = WAL");
 
 db.exec(`
@@ -130,6 +142,16 @@ db.exec(`
     qty      INTEGER NOT NULL,
     price    INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS menu_items (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    name      TEXT    NOT NULL,
+    price     INTEGER NOT NULL,
+    category  TEXT    NOT NULL DEFAULT 'Other',
+    veg       INTEGER NOT NULL DEFAULT 1,
+    photo     TEXT,
+    available INTEGER NOT NULL DEFAULT 1,
+    active    INTEGER NOT NULL DEFAULT 1
+  );
 `);
 
 // Upgrade older databases: add payment columns if they are missing
@@ -139,6 +161,36 @@ if (!orderCols.includes("pay_method")) {
 }
 if (!orderCols.includes("payment_status")) {
   db.exec("ALTER TABLE orders ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'unpaid'");
+}
+
+// Starter menu, added only when the menu is empty. Prices are placeholders.
+// [name, price, category, veg (1 = veg, 0 = non-veg)]
+const STARTER_MENU = [
+  ["Chicken Biryani", 180, "Biryani", 0],
+  ["Mutton Biryani", 260, "Biryani", 0],
+  ["Veg Biryani", 140, "Biryani", 1],
+  ["Chicken Mandi", 220, "Mandi", 0],
+  ["Mutton Mandi", 320, "Mandi", 0],
+  ["Ghee Rice", 90, "Rice", 1],
+  ["Jeera Rice", 100, "Rice", 1],
+  ["Chicken 65", 160, "Starters", 0],
+  ["Paneer Tikka", 170, "Starters", 1],
+  ["Shawarma Roll", 110, "Starters", 0],
+  ["Hummus and Pita", 120, "Starters", 1],
+  ["Parotta", 15, "Breads", 1],
+  ["Butter Naan", 40, "Breads", 1],
+  ["Chaya", 10, "Drinks", 1],
+  ["Fresh Lime Soda", 50, "Drinks", 1],
+  ["Mint Lemonade", 70, "Drinks", 1],
+];
+if (db.prepare("SELECT COUNT(*) AS n FROM menu_items").get().n === 0) {
+  const ins = db.prepare(
+    "INSERT INTO menu_items (name, price, category, veg) VALUES (?, ?, ?, ?)"
+  );
+  db.transaction(() => {
+    for (const row of STARTER_MENU) ins.run(...row);
+  })();
+  console.log("Added the starter menu (" + STARTER_MENU.length + " dishes)");
 }
 
 function formatOrder(row) {
@@ -174,13 +226,54 @@ const saveOrder = db.transaction((table, total, payMethod, lines) => {
   return orderId;
 });
 
-// ---------- Menu ----------
-const menu = [
-  { id: 1, name: "Kerala Meals", price: 120, emoji: "🍛" },
-  { id: 2, name: "Parotta", price: 15, emoji: "🫓" },
-  { id: 3, name: "Beef Fry", price: 150, emoji: "🥩" },
-  { id: 4, name: "Chaya", price: 10, emoji: "☕" },
-];
+// ---------- Menu helpers ----------
+function formatDish(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    price: row.price,
+    category: row.category,
+    veg: !!row.veg,
+    available: !!row.available,
+    active: !!row.active,
+    photo: row.photo ? "/photos/" + row.photo : null,
+  };
+}
+
+function removePhotoFile(fileName) {
+  if (!fileName) return;
+  try {
+    fs.unlinkSync(path.join(PHOTO_DIR, path.basename(fileName)));
+  } catch (e) {
+    // already gone, nothing to do
+  }
+}
+
+// Checks the fields sent from the admin page. Returns { fields } or { error }.
+function cleanDishFields(body) {
+  const out = {};
+  if (body.name !== undefined) {
+    const n = String(body.name).trim();
+    if (!n || n.length > 60) return { error: "Name must be 1 to 60 characters" };
+    out.name = n;
+  }
+  if (body.price !== undefined) {
+    const p = Number(body.price);
+    if (!Number.isInteger(p) || p < 1 || p > 100000) {
+      return { error: "Price must be a whole number from 1 to 100000" };
+    }
+    out.price = p;
+  }
+  if (body.category !== undefined) {
+    const c = String(body.category).trim();
+    if (!c || c.length > 30) return { error: "Category must be 1 to 30 characters" };
+    out.category = c;
+  }
+  if (body.veg !== undefined) out.veg = body.veg ? 1 : 0;
+  if (body.available !== undefined) out.available = body.available ? 1 : 0;
+  if (body.active !== undefined) out.active = body.active ? 1 : 0;
+  return { fields: out };
+}
 
 const STATUSES = ["new", "preparing", "ready", "served"];
 const PAY_METHODS = ["cash", "upi"];
@@ -203,14 +296,19 @@ async function notifyN8n(order) {
   }
 }
 
-// ---------- Routes ----------
-app.get("/api/menu", (req, res) => res.json(menu));
+// ---------- Public routes ----------
+// The guest menu: only dishes that are switched on, in the order they were added
+app.get("/api/menu", (req, res) => {
+  const rows = db.prepare("SELECT * FROM menu_items WHERE active = 1 ORDER BY id").all();
+  res.json(rows.map(formatDish));
+});
 
-// Public payment details the guest page needs (a UPI ID is meant to be shared)
+// Public details the guest page needs (a UPI ID is meant to be shared)
 app.get("/api/config", (req, res) => {
   res.json({
     upiId: process.env.UPI_ID || "",
     upiName: process.env.UPI_NAME || "Restaurant",
+    name: process.env.RESTAURANT_NAME || "Our Menu",
   });
 });
 
@@ -219,19 +317,21 @@ app.get("/t/:table", (req, res) => {
   res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
-// Staff login
+// ---------- Staff login ----------
 app.get("/login", (req, res) => {
-  if (isStaff(req)) return res.redirect("/kitchen");
-  res.send(loginPage(""));
+  const next = req.query.next === "/admin" ? "/admin" : "/kitchen";
+  if (isStaff(req)) return res.redirect(next);
+  res.send(loginPage("", next));
 });
 
 app.post("/login", express.urlencoded({ extended: false }), (req, res) => {
+  const next = req.query.next === "/admin" ? "/admin" : "/kitchen";
   if (!STAFF_PIN) {
-    return res.status(503).send(loginPage("Staff PIN is not set on the server."));
+    return res.status(503).send(loginPage("Staff PIN is not set on the server.", next));
   }
   const ip = req.ip;
   if (isLocked(ip)) {
-    return res.status(429).send(loginPage("Too many tries. Please wait 5 minutes."));
+    return res.status(429).send(loginPage("Too many tries. Please wait 5 minutes.", next));
   }
   const pin = (req.body && req.body.pin) || "";
   if (safeEqual(pin, STAFF_PIN)) {
@@ -241,10 +341,10 @@ app.post("/login", express.urlencoded({ extended: false }), (req, res) => {
       "Set-Cookie",
       `${COOKIE_NAME}=${sessionToken()}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${secure}`
     );
-    return res.redirect("/kitchen");
+    return res.redirect(next);
   }
   recordFailure(ip);
-  res.status(401).send(loginPage("Wrong PIN."));
+  res.status(401).send(loginPage("Wrong PIN.", next));
 });
 
 app.get("/logout", (req, res) => {
@@ -257,6 +357,96 @@ app.get("/kitchen", (req, res) => {
   res.sendFile(path.join(__dirname, "public", "kitchen.html"));
 });
 
+app.get("/admin", (req, res) => {
+  if (!isStaff(req)) return res.redirect("/login?next=/admin");
+  res.sendFile(path.join(__dirname, "public", "admin.html"));
+});
+
+// ---------- Menu editor API (staff only) ----------
+app.get("/api/admin/menu", requireStaff, (req, res) => {
+  const rows = db.prepare("SELECT * FROM menu_items ORDER BY id").all();
+  res.json(rows.map(formatDish));
+});
+
+app.post("/api/admin/menu", requireStaff, (req, res) => {
+  const body = req.body || {};
+  if (body.name === undefined || body.price === undefined) {
+    return res.status(400).json({ error: "Name and price are required" });
+  }
+  const { fields, error } = cleanDishFields({
+    name: body.name,
+    price: body.price,
+    category: body.category || "Other",
+    veg: body.veg === undefined ? true : body.veg,
+  });
+  if (error) return res.status(400).json({ error });
+  const result = db
+    .prepare("INSERT INTO menu_items (name, price, category, veg) VALUES (?, ?, ?, ?)")
+    .run(fields.name, fields.price, fields.category, fields.veg);
+  const row = db.prepare("SELECT * FROM menu_items WHERE id = ?").get(Number(result.lastInsertRowid));
+  io.emit("menu-updated");
+  res.json(formatDish(row));
+});
+
+app.patch("/api/admin/menu/:id", requireStaff, (req, res) => {
+  const id = Number(req.params.id);
+  const row = db.prepare("SELECT * FROM menu_items WHERE id = ?").get(id);
+  if (!row) return res.status(404).json({ error: "Dish not found" });
+  const { fields, error } = cleanDishFields(req.body || {});
+  if (error) return res.status(400).json({ error });
+  const keys = Object.keys(fields);
+  if (keys.length === 0) return res.status(400).json({ error: "Nothing to change" });
+  db.prepare(`UPDATE menu_items SET ${keys.map((k) => k + " = ?").join(", ")} WHERE id = ?`).run(
+    ...keys.map((k) => fields[k]),
+    id
+  );
+  io.emit("menu-updated");
+  res.json(formatDish(db.prepare("SELECT * FROM menu_items WHERE id = ?").get(id)));
+});
+
+app.delete("/api/admin/menu/:id", requireStaff, (req, res) => {
+  const id = Number(req.params.id);
+  const row = db.prepare("SELECT * FROM menu_items WHERE id = ?").get(id);
+  if (!row) return res.status(404).json({ error: "Dish not found" });
+  db.prepare("DELETE FROM menu_items WHERE id = ?").run(id);
+  removePhotoFile(row.photo);
+  io.emit("menu-updated");
+  res.json({ ok: true });
+});
+
+// The admin page shrinks the photo to a JPEG before sending it
+app.put(
+  "/api/admin/menu/:id/photo",
+  requireStaff,
+  express.raw({ type: "image/jpeg", limit: "2mb" }),
+  (req, res) => {
+    const id = Number(req.params.id);
+    const row = db.prepare("SELECT * FROM menu_items WHERE id = ?").get(id);
+    if (!row) return res.status(404).json({ error: "Dish not found" });
+    const buf = req.body;
+    const looksLikeJpeg =
+      Buffer.isBuffer(buf) && buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    if (!looksLikeJpeg) return res.status(400).json({ error: "Please send a JPEG photo" });
+    const fileName = `${id}-${Date.now()}.jpg`;
+    fs.writeFileSync(path.join(PHOTO_DIR, fileName), buf);
+    db.prepare("UPDATE menu_items SET photo = ? WHERE id = ?").run(fileName, id);
+    removePhotoFile(row.photo);
+    io.emit("menu-updated");
+    res.json(formatDish(db.prepare("SELECT * FROM menu_items WHERE id = ?").get(id)));
+  }
+);
+
+app.delete("/api/admin/menu/:id/photo", requireStaff, (req, res) => {
+  const id = Number(req.params.id);
+  const row = db.prepare("SELECT * FROM menu_items WHERE id = ?").get(id);
+  if (!row) return res.status(404).json({ error: "Dish not found" });
+  db.prepare("UPDATE menu_items SET photo = NULL WHERE id = ?").run(id);
+  removePhotoFile(row.photo);
+  io.emit("menu-updated");
+  res.json(formatDish(db.prepare("SELECT * FROM menu_items WHERE id = ?").get(id)));
+});
+
+// ---------- Orders ----------
 // Kitchen/cashier loads everything still open (staff only)
 app.get("/api/orders", requireStaff, (req, res) => {
   const rows = db
@@ -274,7 +464,7 @@ app.get("/api/orders/:id", (req, res) => {
 });
 
 app.post("/api/orders", (req, res) => {
-  const { table, items, payMethod } = req.body;
+  const { table, items, payMethod } = req.body || {};
   if (!table || !Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: "Invalid order" });
   }
@@ -282,14 +472,19 @@ app.post("/api/orders", (req, res) => {
     return res.status(400).json({ error: "Invalid payment method" });
   }
 
-  // The server calculates the price itself and never trusts the phone
+  // The server looks up every price itself and never trusts the phone
   let total = 0;
   const lines = [];
   for (const item of items) {
-    const dish = menu.find((m) => m.id === item.id);
+    const dish = db
+      .prepare("SELECT * FROM menu_items WHERE id = ? AND active = 1")
+      .get(Number(item.id));
     const qty = Number(item.qty);
     if (!dish || !Number.isInteger(qty) || qty < 1 || qty > 20) {
       return res.status(400).json({ error: "Invalid item" });
+    }
+    if (!dish.available) {
+      return res.status(400).json({ error: dish.name + " is sold out" });
     }
     total += dish.price * qty;
     lines.push({ name: dish.name, qty, price: dish.price });
@@ -307,7 +502,7 @@ app.post("/api/orders", (req, res) => {
 // Kitchen changes the food status (staff only)
 app.patch("/api/orders/:id/status", requireStaff, (req, res) => {
   const id = Number(req.params.id);
-  const { status } = req.body;
+  const { status } = req.body || {};
   const row = db.prepare("SELECT * FROM orders WHERE id = ?").get(id);
   if (!row) return res.status(404).json({ error: "Not found" });
   if (!STATUSES.includes(status)) {
@@ -325,7 +520,7 @@ app.patch("/api/orders/:id/status", requireStaff, (req, res) => {
 // Cashier confirms a cash payment (staff only)
 app.patch("/api/orders/:id/payment", requireStaff, (req, res) => {
   const id = Number(req.params.id);
-  const { status } = req.body;
+  const { status } = req.body || {};
   const row = db.prepare("SELECT * FROM orders WHERE id = ?").get(id);
   if (!row) return res.status(404).json({ error: "Not found" });
   if (!PAY_STATUSES.includes(status)) {
