@@ -1,4 +1,5 @@
 require("dotenv").config();
+const crypto = require("crypto");
 const express = require("express");
 const cors = require("cors");
 const path = require("path");
@@ -7,11 +8,107 @@ const { Server } = require("socket.io");
 const Database = require("better-sqlite3");
 
 const app = express();
+app.set("trust proxy", 1);
 const server = http.createServer(app);
 const io = new Server(server);
 
+// ---------- Staff PIN ----------
+const STAFF_PIN = process.env.STAFF_PIN || "";
+const SESSION_KEY = process.env.SESSION_SECRET || STAFF_PIN;
+const COOKIE_NAME = "staff_session";
+const SESSION_DAYS = 7;
+const MAX_TRIES = 5;
+const LOCK_MS = 5 * 60 * 1000;
+const attempts = new Map();
+
+function sessionToken() {
+  return crypto
+    .createHmac("sha256", SESSION_KEY)
+    .update("staff-session-v1")
+    .digest("hex");
+}
+
+function safeEqual(a, b) {
+  const ha = crypto.createHash("sha256").update(String(a)).digest();
+  const hb = crypto.createHash("sha256").update(String(b)).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function readCookie(req, name) {
+  const header = req.headers.cookie || "";
+  for (const part of header.split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === name) return rest.join("=");
+  }
+  return "";
+}
+
+function isStaff(req) {
+  if (!STAFF_PIN) return false;
+  const got = readCookie(req, COOKIE_NAME);
+  return got !== "" && safeEqual(got, sessionToken());
+}
+
+function requireStaff(req, res, next) {
+  if (isStaff(req)) return next();
+  res.status(401).json({ error: "Staff login required" });
+}
+
+function isLocked(ip) {
+  const a = attempts.get(ip);
+  return a && a.lockedUntil > Date.now();
+}
+
+function recordFailure(ip) {
+  const a = attempts.get(ip) || { count: 0, lockedUntil: 0 };
+  a.count += 1;
+  if (a.count >= MAX_TRIES) {
+    a.lockedUntil = Date.now() + LOCK_MS;
+    a.count = 0;
+  }
+  attempts.set(ip, a);
+}
+
+function loginPage(message) {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Staff login</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #faf6f0; margin: 0;
+         display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+  form { background: #fff; padding: 28px; border-radius: 14px; width: 280px;
+         box-shadow: 0 2px 12px rgba(0,0,0,0.12); }
+  h1 { margin: 0 0 16px; font-size: 20px; }
+  input { width: 100%; box-sizing: border-box; padding: 12px; font-size: 18px;
+          border: 1px solid #ccc; border-radius: 8px; }
+  button { width: 100%; margin-top: 12px; padding: 12px; font-size: 16px; border: 0;
+           border-radius: 8px; background: #c2410c; color: #fff; cursor: pointer; }
+  .msg { color: #b91c1c; margin: 0 0 12px; font-size: 14px; }
+</style>
+</head>
+<body>
+<form method="POST" action="/login">
+  <h1>Staff login</h1>
+  ${message ? `<p class="msg">${message}</p>` : ""}
+  <input type="password" name="pin" placeholder="Enter PIN" autocomplete="current-password" autofocus>
+  <button type="submit">Open kitchen</button>
+</form>
+</body>
+</html>`;
+}
+
 app.use(cors());
 app.use(express.json());
+
+// The kitchen page must only be reached through /kitchen (which checks the PIN)
+app.use((req, res, next) => {
+  if (req.path === "/kitchen.html") return res.redirect("/kitchen");
+  next();
+});
+
 app.use(express.static(path.join(__dirname, "public")));
 
 // ---------- Database ----------
@@ -122,12 +219,46 @@ app.get("/t/:table", (req, res) => {
   res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
+// Staff login
+app.get("/login", (req, res) => {
+  if (isStaff(req)) return res.redirect("/kitchen");
+  res.send(loginPage(""));
+});
+
+app.post("/login", express.urlencoded({ extended: false }), (req, res) => {
+  if (!STAFF_PIN) {
+    return res.status(503).send(loginPage("Staff PIN is not set on the server."));
+  }
+  const ip = req.ip;
+  if (isLocked(ip)) {
+    return res.status(429).send(loginPage("Too many tries. Please wait 5 minutes."));
+  }
+  const pin = (req.body && req.body.pin) || "";
+  if (safeEqual(pin, STAFF_PIN)) {
+    attempts.delete(ip);
+    const secure = req.secure ? "; Secure" : "";
+    res.setHeader(
+      "Set-Cookie",
+      `${COOKIE_NAME}=${sessionToken()}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${secure}`
+    );
+    return res.redirect("/kitchen");
+  }
+  recordFailure(ip);
+  res.status(401).send(loginPage("Wrong PIN."));
+});
+
+app.get("/logout", (req, res) => {
+  res.setHeader("Set-Cookie", `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+  res.redirect("/login");
+});
+
 app.get("/kitchen", (req, res) => {
+  if (!isStaff(req)) return res.redirect("/login");
   res.sendFile(path.join(__dirname, "public", "kitchen.html"));
 });
 
-// Kitchen/cashier loads everything still open
-app.get("/api/orders", (req, res) => {
+// Kitchen/cashier loads everything still open (staff only)
+app.get("/api/orders", requireStaff, (req, res) => {
   const rows = db
     .prepare(
       "SELECT * FROM orders WHERE NOT (status = 'served' AND payment_status = 'paid') ORDER BY id"
@@ -173,8 +304,8 @@ app.post("/api/orders", (req, res) => {
   res.json(order);
 });
 
-// Kitchen changes the food status
-app.patch("/api/orders/:id/status", (req, res) => {
+// Kitchen changes the food status (staff only)
+app.patch("/api/orders/:id/status", requireStaff, (req, res) => {
   const id = Number(req.params.id);
   const { status } = req.body;
   const row = db.prepare("SELECT * FROM orders WHERE id = ?").get(id);
@@ -191,8 +322,8 @@ app.patch("/api/orders/:id/status", (req, res) => {
   res.json(order);
 });
 
-// Cashier confirms a cash payment
-app.patch("/api/orders/:id/payment", (req, res) => {
+// Cashier confirms a cash payment (staff only)
+app.patch("/api/orders/:id/payment", requireStaff, (req, res) => {
   const id = Number(req.params.id);
   const { status } = req.body;
   const row = db.prepare("SELECT * FROM orders WHERE id = ?").get(id);
