@@ -446,6 +446,192 @@ app.delete("/api/admin/menu/:id/photo", requireStaff, (req, res) => {
   res.json(formatDish(db.prepare("SELECT * FROM menu_items WHERE id = ?").get(id)));
 });
 
+// ---------- Sales reports (read by n8n) ----------
+const REPORT_TOKEN = process.env.REPORT_TOKEN || "";
+const TZ_MINUTES = Number(process.env.REPORT_TZ_MINUTES || 330); // India is UTC+5:30
+const TZ_MODIFIER = (TZ_MINUTES >= 0 ? "+" : "") + TZ_MINUTES + " minutes";
+
+// The caller must send:  Authorization: Bearer <REPORT_TOKEN>
+function requireReportToken(req, res, next) {
+  if (!REPORT_TOKEN) {
+    return res.status(503).json({ error: "Reports are not set up on this server" });
+  }
+  const key = "report:" + req.ip;
+  if (isLocked(key)) return res.status(429).json({ error: "Too many tries" });
+  const header = req.headers.authorization || "";
+  const got = header.startsWith("Bearer ") ? header.slice(7) : "";
+  if (got && safeEqual(got, REPORT_TOKEN)) {
+    attempts.delete(key);
+    return next();
+  }
+  recordFailure(key);
+  res.status(401).json({ error: "Invalid report token" });
+}
+
+function ymd(d) {
+  return d.toISOString().slice(0, 10);
+}
+
+function addDays(d, n) {
+  const x = new Date(d.getTime());
+  x.setUTCDate(x.getUTCDate() + n);
+  return x;
+}
+
+// Ready-made periods, worked out on the restaurant's own calendar (India time)
+function periodRange(period) {
+  const now = new Date(Date.now() + TZ_MINUTES * 60000);
+  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const y = today.getUTCFullYear();
+  const m = today.getUTCMonth();
+  if (period === "today") return { from: ymd(today), to: ymd(today), label: "Today" };
+  if (period === "yesterday") {
+    const d = addDays(today, -1);
+    return { from: ymd(d), to: ymd(d), label: "Yesterday" };
+  }
+  if (period === "last_week") {
+    const sinceMonday = (today.getUTCDay() + 6) % 7;
+    const thisMonday = addDays(today, -sinceMonday);
+    return { from: ymd(addDays(thisMonday, -7)), to: ymd(addDays(thisMonday, -1)), label: "Last week" };
+  }
+  if (period === "this_month") {
+    return { from: ymd(new Date(Date.UTC(y, m, 1))), to: ymd(today), label: "This month so far" };
+  }
+  if (period === "last_month") {
+    return {
+      from: ymd(new Date(Date.UTC(y, m - 1, 1))),
+      to: ymd(new Date(Date.UTC(y, m, 0))),
+      label: "Last month",
+    };
+  }
+  return null;
+}
+
+function validDay(s) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(s))) return false;
+  const d = new Date(s + "T00:00:00Z");
+  return !isNaN(d.getTime()) && ymd(d) === s;
+}
+
+function rupees(n) {
+  return "₹" + Number(n).toLocaleString("en-IN");
+}
+
+function orderCount(n) {
+  return n + (n === 1 ? " order" : " orders");
+}
+
+function hourLabel(h) {
+  const n = Number(h);
+  const suffix = n >= 12 ? "PM" : "AM";
+  return (n % 12 === 0 ? 12 : n % 12) + " " + suffix;
+}
+
+function buildReport(range) {
+  const IN_RANGE = "date(created_at, ?) BETWEEN ? AND ?";
+  const args = [TZ_MODIFIER, range.from, range.to];
+
+  const totals = db
+    .prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(total), 0) AS sales FROM orders WHERE ${IN_RANGE}`)
+    .get(...args);
+
+  const byMethod = { cash: { orders: 0, total: 0 }, upi: { orders: 0, total: 0 } };
+  db.prepare(
+    `SELECT pay_method, COUNT(*) AS n, COALESCE(SUM(total), 0) AS t FROM orders WHERE ${IN_RANGE} GROUP BY pay_method`
+  )
+    .all(...args)
+    .forEach((r) => {
+      byMethod[r.pay_method] = { orders: r.n, total: r.t };
+    });
+
+  const unpaid = db
+    .prepare(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(total), 0) AS t FROM orders WHERE payment_status = 'unpaid' AND ${IN_RANGE}`
+    )
+    .get(...args);
+
+  const topDishes = db
+    .prepare(
+      `SELECT oi.name AS name, SUM(oi.qty) AS qty, SUM(oi.qty * oi.price) AS revenue
+       FROM order_items oi JOIN orders o ON o.id = oi.order_id
+       WHERE date(o.created_at, ?) BETWEEN ? AND ?
+       GROUP BY oi.name ORDER BY qty DESC, revenue DESC LIMIT 5`
+    )
+    .all(...args);
+
+  const byDay = db
+    .prepare(
+      `SELECT date(created_at, ?) AS day, COUNT(*) AS orders, SUM(total) AS sales
+       FROM orders WHERE date(created_at, ?) BETWEEN ? AND ? GROUP BY day ORDER BY day`
+    )
+    .all(TZ_MODIFIER, ...args);
+
+  const busy = db
+    .prepare(
+      `SELECT strftime('%H', created_at, ?) AS h, COUNT(*) AS n
+       FROM orders WHERE ${IN_RANGE} GROUP BY h ORDER BY n DESC, h LIMIT 1`
+    )
+    .get(TZ_MODIFIER, ...args);
+
+  const report = {
+    label: range.label,
+    from: range.from,
+    to: range.to,
+    orders: totals.n,
+    sales: totals.sales,
+    averageOrder: totals.n ? Math.round(totals.sales / totals.n) : 0,
+    cash: byMethod.cash,
+    upi: byMethod.upi,
+    unpaidCash: { orders: unpaid.n, total: unpaid.t },
+    busiestHour: busy ? hourLabel(busy.h) : null,
+    topDishes,
+    byDay,
+  };
+
+  // A plain-text summary that can be sent straight to Telegram
+  const name = process.env.RESTAURANT_NAME || "Restaurant";
+  const dates = range.from === range.to ? range.from : range.from + " to " + range.to;
+  const lines = [name + " - Sales report", report.label + " (" + dates + ")", ""];
+  if (report.orders === 0) {
+    lines.push("No orders in this period.");
+  } else {
+    lines.push("Orders: " + report.orders);
+    lines.push("Sales: " + rupees(report.sales));
+    lines.push("Average order: " + rupees(report.averageOrder));
+    lines.push("Cash: " + orderCount(report.cash.orders) + ", " + rupees(report.cash.total));
+    lines.push("UPI: " + orderCount(report.upi.orders) + ", " + rupees(report.upi.total));
+    lines.push("Unpaid cash: " + orderCount(report.unpaidCash.orders) + ", " + rupees(report.unpaidCash.total));
+    if (report.busiestHour) lines.push("Busiest hour: " + report.busiestHour);
+    if (topDishes.length) {
+      lines.push("", "Top dishes:");
+      topDishes.forEach((d, i) => {
+        lines.push(i + 1 + ". " + d.name + " x " + d.qty + " (" + rupees(d.revenue) + ")");
+      });
+    }
+  }
+  report.message = lines.join("\n");
+  return report;
+}
+
+// Use ?period=today|yesterday|last_week|this_month|last_month
+// or ?from=YYYY-MM-DD&to=YYYY-MM-DD (India dates, both days included)
+app.get("/api/report", requireReportToken, (req, res) => {
+  let range;
+  if (req.query.period) {
+    range = periodRange(String(req.query.period));
+    if (!range) return res.status(400).json({ error: "Unknown period" });
+  } else {
+    const { from, to } = req.query;
+    if (!validDay(from) || !validDay(to) || from > to) {
+      return res.status(400).json({ error: "Use period=... or from=YYYY-MM-DD&to=YYYY-MM-DD" });
+    }
+    const days = (new Date(to) - new Date(from)) / 86400000;
+    if (days > 366) return res.status(400).json({ error: "Range is too long" });
+    range = { from, to, label: "Custom range" };
+  }
+  res.json(buildReport(range));
+});
+
 // ---------- Orders ----------
 // Kitchen/cashier loads everything still open (staff only)
 app.get("/api/orders", requireStaff, (req, res) => {
