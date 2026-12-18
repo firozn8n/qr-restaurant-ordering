@@ -10,6 +10,7 @@
     header { background: #c2410c; color: #fff; padding: 16px; }
     header h1 { margin: 0; font-size: 20px; }
     header p { margin: 4px 0 0; opacity: .9; font-size: 14px; }
+    .banner { margin: 12px; padding: 10px 12px; border-radius: 10px; background: #fef3c7; color: #92400e; font-size: 14px; }
     #cats { position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; overflow-x: auto; padding: 10px 12px; background: #faf6f0; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
     #cats button { flex: 0 0 auto; border: 1px solid #c2410c; background: #fff; color: #c2410c; padding: 7px 14px; border-radius: 999px; font-size: 14px; cursor: pointer; }
     h2.cat { margin: 18px 14px 4px; font-size: 18px; scroll-margin-top: 60px; }
@@ -36,6 +37,19 @@
     .pay { flex: 1; border: none; padding: 13px 8px; border-radius: 10px; font-size: 15px; color: #fff; cursor: pointer; background: #15803d; }
     .pay.upi { background: #1d4ed8; }
     .pay:disabled { background: #aaa; }
+    #checkout { display: none; max-width: 520px; margin: 0 auto; padding: 14px 16px 30px; }
+    #checkout h2 { margin: 6px 0 10px; font-size: 20px; }
+    #checkout label { display: block; margin-top: 12px; font-size: 14px; font-weight: 600; }
+    #checkout input[type=text], #checkout input[type=tel], #checkout textarea, #checkout select { display: block; width: 100%; margin-top: 4px; padding: 11px; font: inherit; font-weight: 400; border: 1px solid #ccc; border-radius: 8px; background: #fff; }
+    .payopts label { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 11px; background: #fff; border: 1px solid #ddd; border-radius: 8px; font-weight: 400; }
+    .summary { margin-top: 16px; padding: 12px; background: #fff; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.1); font-size: 15px; }
+    .summary div { display: flex; justify-content: space-between; margin: 3px 0; }
+    .summary .grand { font-weight: 700; font-size: 17px; border-top: 1px solid #eee; padding-top: 6px; margin-top: 6px; }
+    .hint { color: #92400e; font-size: 13px; margin-top: 6px; }
+    #formError { color: #b91c1c; font-size: 14px; margin-top: 10px; min-height: 18px; }
+    #placeBtn { width: 100%; margin-top: 8px; border: none; padding: 14px; border-radius: 10px; font-size: 16px; color: #fff; background: #15803d; cursor: pointer; }
+    #placeBtn:disabled { background: #aaa; }
+    #backBtn { width: 100%; margin-top: 8px; border: none; padding: 12px; background: transparent; color: #c2410c; font-size: 15px; cursor: pointer; }
     #done { display: none; text-align: center; padding: 30px 20px; }
     #done h2 { color: #15803d; margin-bottom: 4px; }
     #statusText { margin-top: 20px; font-size: 20px; }
@@ -51,12 +65,36 @@
     <p id="tableInfo"></p>
   </header>
 
+  <div id="closedBanner" class="banner" style="display:none"></div>
   <nav id="cats"></nav>
   <div id="menu"></div>
+
+  <section id="checkout">
+    <h2 id="checkoutTitle">Your details</h2>
+    <label>Name <input type="text" id="cName" autocomplete="name" maxlength="60"></label>
+    <label>Mobile number <input type="tel" id="cPhone" inputmode="numeric" autocomplete="tel" maxlength="16" placeholder="10-digit mobile number"></label>
+    <label id="addrWrap">Delivery address <textarea id="cAddr" rows="3" maxlength="300" placeholder="House or flat, street, landmark"></textarea></label>
+    <label id="whenWrap">Pickup time <select id="cWhen"></select></label>
+    <label>Notes (optional) <input type="text" id="cNotes" maxlength="200" placeholder="e.g. less spicy"></label>
+    <div class="payopts">
+      <label><input type="radio" name="pm" value="cash" checked> <span id="cashLabel">Pay cash</span></label>
+      <label id="upiOpt"><input type="radio" name="pm" value="upi"> <span>Pay by UPI</span></label>
+    </div>
+    <div class="summary">
+      <div><span>Items</span><span id="sumItems"></span></div>
+      <div id="sumFeeRow"><span>Delivery</span><span id="sumFee"></span></div>
+      <div class="grand"><span>Total</span><span id="sumTotal"></span></div>
+      <div class="hint" id="feeHint"></div>
+    </div>
+    <div id="formError"></div>
+    <button id="placeBtn">Place order</button>
+    <button id="backBtn">← Back to menu</button>
+  </section>
 
   <div id="done">
     <h2>Order placed! ✅</h2>
     <p id="doneText"></p>
+    <p id="doneWhen"></p>
     <h3 id="statusText">⏳ Waiting for the kitchen...</h3>
     <div id="payBox">
       <div id="payText"></div>
@@ -67,26 +105,54 @@
 
   <div id="bar">
     <div class="totalrow"><strong>Total: ₹<span id="total">0</span></strong></div>
-    <div class="btns">
+    <div class="btns" id="dineBtns">
       <button id="payCash" class="pay" disabled>💵 Pay cash</button>
       <button id="payUpi" class="pay upi" disabled>📱 Pay by UPI</button>
+    </div>
+    <div class="btns" id="remoteBtns" style="display:none">
+      <button id="checkoutBtn" class="pay" disabled>Checkout →</button>
     </div>
   </div>
 
   <script src="/socket.io/socket.io.js"></script>
   <script>
-    const table = decodeURIComponent(location.pathname.split("/")[2] || "1");
-    document.getElementById("tableInfo").textContent = "Table " + table;
+    // Which page is this? /t/5 = a table, /delivery = home delivery, /pickup = pickup
+    const parts = location.pathname.split("/").filter(Boolean);
+    const mode = parts[0] === "delivery" ? "delivery" : parts[0] === "pickup" ? "pickup" : "dine_in";
+    const remote = mode !== "dine_in";
+    const table = mode === "dine_in" ? decodeURIComponent(parts[1] || "1") : mode === "delivery" ? "Delivery" : "Pickup";
+    document.getElementById("tableInfo").textContent =
+      mode === "dine_in" ? "Table " + table : mode === "delivery" ? "Home delivery" : "Pickup order";
 
     let menu = [];
-    let config = { upiId: "", upiName: "Restaurant", name: "Our Menu" };
+    let config = {
+      upiId: "", upiName: "Restaurant", name: "Our Menu", deliveryFee: 0, freeDeliveryMin: 0,
+      orderOpen: "", orderClose: "", prepMinutes: 30, openNow: true, today: "", pickupSlots: [],
+    };
     const cart = {}; // dish id -> quantity
     let myOrderId = null;
+    let myType = mode;
+    let checkoutOpen = false;
 
     function esc(s) {
-      return String(s).replace(/[&<>"']/g, (c) =>
+      return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
         ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
       );
+    }
+    function $(id) { return document.getElementById(id); }
+
+    function clock(hhmm) {
+      const [h, m] = hhmm.split(":").map(Number);
+      return (h % 12 === 0 ? 12 : h % 12) + ":" + String(m).padStart(2, "0") + " " + (h >= 12 ? "PM" : "AM");
+    }
+    function slotTime(s) { return clock(s.slice(11, 16)); }
+    function slotDay(s) {
+      const day = s.slice(0, 10);
+      const next = new Date(config.today + "T00:00:00Z");
+      next.setUTCDate(next.getUTCDate() + 1);
+      if (day === config.today) return "Today";
+      if (day === next.toISOString().slice(0, 10)) return "Tomorrow";
+      return day;
     }
 
     function fallbackEmoji(category) {
@@ -108,11 +174,11 @@
       }
       try {
         const c = await fetch("/api/config");
-        config = await c.json();
+        config = Object.assign(config, await c.json());
       } catch (e) {}
-      document.getElementById("shopName").textContent = config.name || "Our Menu";
+      $("shopName").textContent = config.name || "Our Menu";
       document.title = config.name || "Menu";
-      if (!config.upiId) document.getElementById("payUpi").style.display = "none";
+      setupMode();
 
       // Drop anything in the cart that is no longer orderable
       for (const id of Object.keys(cart)) {
@@ -122,9 +188,60 @@
       render();
     }
 
+    function setupMode() {
+      if (!config.upiId) {
+        $("payUpi").style.display = "none";
+        $("upiOpt").style.display = "none";
+      }
+      $("dineBtns").style.display = remote ? "none" : "flex";
+      $("remoteBtns").style.display = remote ? "flex" : "none";
+      $("addrWrap").style.display = mode === "delivery" ? "block" : "none";
+      $("whenWrap").style.display = mode === "pickup" ? "block" : "none";
+      $("sumFeeRow").style.display = mode === "delivery" ? "flex" : "none";
+      $("cashLabel").textContent = mode === "delivery" ? "Cash on delivery" : "Pay cash at pickup";
+      $("checkoutTitle").textContent = mode === "delivery" ? "Delivery details" : "Pickup details";
+
+      const banner = $("closedBanner");
+      if (remote && !config.openNow && config.orderOpen) {
+        banner.style.display = "block";
+        banner.textContent = mode === "delivery"
+          ? "We are closed right now. Delivery is open " + clock(config.orderOpen) + " to " + clock(config.orderClose) + "."
+          : "We are closed right now. You can still order and choose a pickup time.";
+      } else {
+        banner.style.display = "none";
+      }
+      if (mode === "pickup") buildPickupTimes();
+    }
+
+    function buildPickupTimes() {
+      const sel = $("cWhen");
+      const keep = sel.value;
+      sel.innerHTML = "";
+      if (config.openNow) {
+        const o = document.createElement("option");
+        o.value = "asap";
+        o.textContent = "As soon as possible (about " + config.prepMinutes + " min)";
+        sel.appendChild(o);
+      }
+      const groups = {};
+      (config.pickupSlots || []).forEach((s) => {
+        const label = slotDay(s);
+        if (!groups[label]) {
+          groups[label] = document.createElement("optgroup");
+          groups[label].label = label;
+          sel.appendChild(groups[label]);
+        }
+        const o = document.createElement("option");
+        o.value = s;
+        o.textContent = slotTime(s);
+        groups[label].appendChild(o);
+      });
+      if (keep && [...sel.options].some((o) => o.value === keep)) sel.value = keep;
+    }
+
     function render() {
-      const box = document.getElementById("menu");
-      const nav = document.getElementById("cats");
+      const box = $("menu");
+      const nav = $("cats");
       box.innerHTML = "";
       nav.innerHTML = "";
 
@@ -147,7 +264,7 @@
         const chip = document.createElement("button");
         chip.textContent = g.name;
         chip.addEventListener("click", () => {
-          document.getElementById("cat-" + i).scrollIntoView({ behavior: "smooth" });
+          $("cat-" + i).scrollIntoView({ behavior: "smooth" });
         });
         nav.appendChild(chip);
 
@@ -185,14 +302,25 @@
       updateTotal();
     }
 
-    function updateTotal() {
-      const total = menu.reduce((sum, d) => sum + d.price * (cart[d.id] || 0), 0);
-      document.getElementById("total").textContent = total;
-      document.getElementById("payCash").disabled = total === 0;
-      document.getElementById("payUpi").disabled = total === 0;
+    function subtotal() {
+      return menu.reduce((sum, d) => sum + d.price * (cart[d.id] || 0), 0);
+    }
+    function feeFor(sub) {
+      if (mode !== "delivery" || config.deliveryFee <= 0) return 0;
+      if (config.freeDeliveryMin > 0 && sub >= config.freeDeliveryMin) return 0;
+      return config.deliveryFee;
     }
 
-    document.getElementById("menu").addEventListener("click", (e) => {
+    function updateTotal() {
+      const total = subtotal();
+      $("total").textContent = total;
+      $("payCash").disabled = total === 0;
+      $("payUpi").disabled = total === 0;
+      const canCheckout = total > 0 && (mode === "pickup" || config.openNow);
+      $("checkoutBtn").disabled = !canCheckout;
+    }
+
+    $("menu").addEventListener("click", (e) => {
       const btn = e.target.closest("button");
       if (!btn || !btn.dataset.id) return;
       const id = Number(btn.dataset.id);
@@ -203,22 +331,77 @@
       updateTotal();
     });
 
+    // ---------- Checkout (delivery and pickup) ----------
+    function openCheckout() {
+      checkoutOpen = true;
+      $("menu").style.display = "none";
+      $("cats").style.display = "none";
+      $("closedBanner").style.display = "none";
+      $("bar").style.display = "none";
+      $("checkout").style.display = "block";
+      $("formError").textContent = "";
+      const sub = subtotal();
+      const fee = feeFor(sub);
+      $("sumItems").textContent = "₹" + sub;
+      $("sumFee").textContent = fee === 0 ? "Free" : "₹" + fee;
+      $("sumTotal").textContent = "₹" + (sub + fee);
+      $("feeHint").textContent =
+        mode === "delivery" && fee > 0 && config.freeDeliveryMin > 0
+          ? "Add ₹" + (config.freeDeliveryMin - sub) + " more for free delivery."
+          : "";
+      window.scrollTo(0, 0);
+    }
+
+    function closeCheckout() {
+      checkoutOpen = false;
+      $("checkout").style.display = "none";
+      $("menu").style.display = "";
+      $("cats").style.display = "";
+      $("bar").style.display = "";
+      setupMode();
+      window.scrollTo(0, 0);
+    }
+
+    $("checkoutBtn").addEventListener("click", openCheckout);
+    $("backBtn").addEventListener("click", closeCheckout);
+
+    $("placeBtn").addEventListener("click", () => {
+      const payMethod = document.querySelector('input[name="pm"]:checked').value;
+      const details = {
+        name: $("cName").value,
+        phone: $("cPhone").value,
+        address: $("cAddr").value,
+        notes: $("cNotes").value,
+        when: mode === "pickup" ? $("cWhen").value || "asap" : "asap",
+      };
+      placeOrder(payMethod, details);
+    });
+
+    // ---------- After the order ----------
     function showPayment(order) {
-      const payText = document.getElementById("payText");
-      const upiBtn = document.getElementById("upiBtn");
-      const payNote = document.getElementById("payNote");
+      const payText = $("payText");
+      const upiBtn = $("upiBtn");
+      const payNote = $("payNote");
+      const isRemote = order.type && order.type !== "dine_in";
 
       if (order.payMethod === "upi") {
+        if (isRemote && order.paymentStatus === "paid") {
+          payText.textContent = "✅ Payment received. Thank you!";
+          upiBtn.style.display = "none";
+          payNote.textContent = "";
+          return;
+        }
         payText.textContent = "📱 Pay ₹" + order.total + " by UPI";
         const link =
           "upi://pay?pa=" + encodeURIComponent(config.upiId) +
           "&pn=" + encodeURIComponent(config.upiName) +
           "&am=" + order.total +
-          "&cu=INR&tn=" + encodeURIComponent("Order " + order.id + " Table " + order.table);
+          "&cu=INR&tn=" + encodeURIComponent("Order " + order.id + " " + order.table);
         upiBtn.href = link;
         upiBtn.style.display = "inline-block";
-        payNote.textContent =
-          "UPI ID: " + config.upiId + ". Your order is already with the kitchen.";
+        payNote.textContent = isRemote
+          ? "UPI ID: " + config.upiId + ". The restaurant confirms your order once your payment arrives."
+          : "UPI ID: " + config.upiId + ". Your order is already with the kitchen.";
         return;
       }
 
@@ -227,69 +410,125 @@
         payText.textContent = "✅ Payment received. Thank you!";
         payNote.textContent = "";
       } else {
-        payText.textContent = "💵 Please pay ₹" + order.total + " in cash at the counter";
-        payNote.textContent = "The waiter will confirm your payment.";
+        const where = order.type === "delivery" ? "to the delivery person"
+          : order.type === "pickup" ? "when you pick up" : "at the counter";
+        payText.textContent = "💵 Please pay ₹" + order.total + " in cash " + where;
+        payNote.textContent = isRemote ? "" : "The waiter will confirm your payment.";
       }
     }
 
-    async function placeOrder(payMethod) {
-      const cashBtn = document.getElementById("payCash");
-      const upiBtn = document.getElementById("payUpi");
+    async function placeOrder(payMethod, details) {
+      const cashBtn = $("payCash");
+      const upiBtn = $("payUpi");
+      const placeBtn = $("placeBtn");
       cashBtn.disabled = true; // stops double taps
       upiBtn.disabled = true;
+      placeBtn.disabled = true;
 
       const items = Object.keys(cart)
         .filter((id) => cart[id] > 0)
         .map((id) => ({ id: Number(id), qty: cart[id] }));
 
+      const payload = remote
+        ? Object.assign({ type: mode, items, payMethod }, details)
+        : { table, items, payMethod };
+
       try {
         const res = await fetch("/api/orders", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ table, items, payMethod }),
+          body: JSON.stringify(payload),
         });
         const order = await res.json();
         if (!res.ok) {
-          alert(order.error || "Something went wrong. Please try again.");
-          await loadMenu();
+          if (remote) {
+            $("formError").textContent = order.error || "Something went wrong. Please try again.";
+          } else {
+            alert(order.error || "Something went wrong. Please try again.");
+            await loadMenu();
+          }
+          placeBtn.disabled = false;
+          updateTotal();
           return;
         }
 
         myOrderId = order.id;
-        document.getElementById("menu").style.display = "none";
-        document.getElementById("cats").style.display = "none";
-        document.getElementById("bar").style.display = "none";
-        document.getElementById("done").style.display = "block";
-        document.getElementById("doneText").textContent =
-          "Order #" + order.id + " for table " + table + ", total ₹" + order.total;
+        myType = order.type || mode;
+        socket.emit("watch-order", myOrderId);
+        $("menu").style.display = "none";
+        $("cats").style.display = "none";
+        $("closedBanner").style.display = "none";
+        $("checkout").style.display = "none";
+        $("bar").style.display = "none";
+        $("done").style.display = "block";
+        checkoutOpen = false;
+
+        $("doneText").textContent = remote
+          ? "Order #" + order.id + ", total ₹" + order.total
+          : "Order #" + order.id + " for table " + table + ", total ₹" + order.total;
+        if (order.type === "pickup") {
+          $("doneWhen").textContent = order.scheduledFor
+            ? "Pickup: " + slotDay(order.scheduledFor) + ", " + slotTime(order.scheduledFor)
+            : "Pickup: as soon as possible";
+        } else if (order.type === "delivery") {
+          $("doneWhen").textContent = "We will call " + order.customerPhone + " if we need anything.";
+        }
+        $("statusText").textContent = statusMessages(myType).new;
         showPayment(order);
       } catch (e) {
-        alert("Something went wrong. Please try again.");
+        if (remote) $("formError").textContent = "Something went wrong. Please try again.";
+        else alert("Something went wrong. Please try again.");
+        placeBtn.disabled = false;
         updateTotal();
       }
     }
 
-    document.getElementById("payCash").addEventListener("click", () => placeOrder("cash"));
-    document.getElementById("payUpi").addEventListener("click", () => placeOrder("upi"));
+    $("payCash").addEventListener("click", () => placeOrder("cash"));
+    $("payUpi").addEventListener("click", () => placeOrder("upi"));
 
-    // Live updates from the kitchen, the cashier and the menu editor
+    // Live updates for this guest's own order
     const socket = io();
-    const messages = {
-      new: "⏳ Waiting for the kitchen...",
-      preparing: "👨‍🍳 Your food is being prepared",
-      ready: "✅ Ready! A waiter is bringing it to you",
-      served: "🍽️ Enjoy your meal!",
-    };
+    function statusMessages(type) {
+      if (type === "delivery") {
+        return {
+          new: "⏳ Waiting for the restaurant to confirm",
+          preparing: "👨‍🍳 Your food is being prepared",
+          ready: "✅ Ready! The delivery person will pick it up soon",
+          out: "🛵 Out for delivery",
+          served: "🍽️ Delivered. Enjoy your meal!",
+        };
+      }
+      if (type === "pickup") {
+        return {
+          new: "⏳ Order received",
+          preparing: "👨‍🍳 Your food is being prepared",
+          ready: "✅ Ready for pickup!",
+          out: "✅ Ready for pickup!",
+          served: "🙏 Thank you. See you again!",
+        };
+      }
+      return {
+        new: "⏳ Waiting for the kitchen...",
+        preparing: "👨‍🍳 Your food is being prepared",
+        ready: "✅ Ready! A waiter is bringing it to you",
+        out: "✅ Ready! A waiter is bringing it to you",
+        served: "🍽️ Enjoy your meal!",
+      };
+    }
+
+    socket.on("connect", () => {
+      if (myOrderId) socket.emit("watch-order", myOrderId);
+    });
 
     socket.on("order-updated", (order) => {
       if (order.id === myOrderId) {
-        document.getElementById("statusText").textContent = messages[order.status];
+        $("statusText").textContent = statusMessages(order.type || myType)[order.status] || "";
         showPayment(order);
       }
     });
 
     socket.on("menu-updated", () => {
-      if (myOrderId === null) loadMenu();
+      if (myOrderId === null && !checkoutOpen) loadMenu();
     });
 
     loadMenu();

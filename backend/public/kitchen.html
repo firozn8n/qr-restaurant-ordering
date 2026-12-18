@@ -13,18 +13,24 @@
     .card { background: #fff; color: #222; border-radius: 12px; padding: 14px; border-top: 8px solid #dc2626; }
     .card.preparing { border-top-color: #f59e0b; }
     .card.ready { border-top-color: #16a34a; }
+    .card.out { border-top-color: #2563eb; }
     .card.served { border-top-color: #64748b; }
     .top { display: flex; justify-content: space-between; font-weight: 700; font-size: 18px; }
     .badge { font-size: 12px; text-transform: uppercase; padding: 3px 8px; border-radius: 20px; background: #eee; }
     .pay-badge { display: inline-block; margin-top: 8px; font-size: 13px; font-weight: 700; padding: 4px 10px; border-radius: 20px; }
     .pay-badge.unpaid { background: #fee2e2; color: #991b1b; }
     .pay-badge.paid { background: #dcfce7; color: #166534; }
+    .cust { margin-top: 10px; padding: 8px 10px; background: #f6f1ea; border-radius: 8px; font-size: 14px; line-height: 1.45; }
+    .cust a { color: #1d4ed8; font-weight: 700; text-decoration: none; }
+    .when { display: inline-block; margin-top: 6px; font-weight: 700; color: #b45309; }
     ul { padding-left: 18px; margin: 10px 0; }
     li { margin: 4px 0; font-size: 16px; }
+    .note { font-size: 14px; color: #92400e; margin: 4px 0 8px; }
     .total { color: #666; font-size: 14px; margin-bottom: 10px; }
     button { width: 100%; padding: 10px; border: none; border-radius: 8px; font-size: 16px; color: #fff; cursor: pointer; margin-top: 6px; }
     .b-prep { background: #f59e0b; }
     .b-ready { background: #16a34a; }
+    .b-out { background: #2563eb; }
     .b-served { background: #475569; }
     .b-pay { background: #1d4ed8; }
     #empty { text-align: center; padding: 60px; color: #a8a29e; }
@@ -41,22 +47,41 @@
     let orders = [];
     let audioCtx = null;
 
-    // Makes any text safe to put inside the page (table names come from the QR link)
+    // Makes any text safe to put inside the page (customers type some of it)
     function esc(s) {
-      return String(s).replace(/[&<>"']/g, (c) =>
+      return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
         ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
       );
     }
 
-    // What the voice says for a new order: the table and the dishes, not the price
+    // "2026-12-19 13:30" -> "13:30" and the date part, read as plain text (no time zones involved)
+    function slotTime(s) {
+      const [h, m] = s.slice(11, 16).split(":").map(Number);
+      return (h % 12 === 0 ? 12 : h % 12) + ":" + String(m).padStart(2, "0") + " " + (h >= 12 ? "PM" : "AM");
+    }
+    function slotDate(s) {
+      const d = new Date(s.slice(0, 10) + "T00:00:00Z");
+      return d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+    }
+    function whenText(o) {
+      return o.scheduledFor ? slotDate(o.scheduledFor) + ", " + slotTime(o.scheduledFor) : "As soon as possible";
+    }
+
+    // What the voice says for a new order: who it is for and the dishes, not the price
     function orderAnnouncement(order) {
       const MAX_DISHES = 4;
       const parts = order.items.slice(0, MAX_DISHES).map((i) => i.qty + " " + i.name);
-      let text = "New order. Table " + order.table + ". " + parts.join(", ") + ".";
       const more = order.items.length - MAX_DISHES;
-      if (more > 0) {
-        text += " And " + more + " more " + (more === 1 ? "item" : "items") + ".";
+      let text;
+      if (order.type === "delivery") {
+        text = "New delivery order. ";
+      } else if (order.type === "pickup") {
+        text = "New pickup order" + (order.scheduledFor ? " for " + slotDate(order.scheduledFor) + " at " + slotTime(order.scheduledFor) : ", as soon as possible") + ". ";
+      } else {
+        text = "New order. Table " + order.table + ". ";
       }
+      text += parts.join(", ") + ".";
+      if (more > 0) text += " And " + more + " more " + (more === 1 ? "item" : "items") + ".";
       return text;
     }
 
@@ -85,13 +110,28 @@
 
     async function load() {
       const res = await fetch("/api/orders");
+      if (res.status === 401) { location.href = "/login"; return; }
       orders = await res.json();
       render();
     }
 
     function isFinished(o) {
-      const settled = o.paymentStatus === "paid" || o.payMethod === "upi";
-      return o.status === "served" && settled;
+      return o.status === "served" && o.paymentStatus === "paid";
+    }
+
+    // The next step depends on the kind of order
+    function nextStep(o) {
+      const flow = o.type === "delivery"
+        ? { new: "preparing", preparing: "ready", ready: "out", out: "served" }
+        : { new: "preparing", preparing: "ready", ready: "served" };
+      const labels = {
+        new: "Start preparing",
+        preparing: "Mark ready",
+        ready: o.type === "delivery" ? "Out for delivery" : o.type === "pickup" ? "Mark picked up" : "Mark served",
+        out: "Mark delivered",
+      };
+      const classes = { new: "b-prep", preparing: "b-ready", ready: o.type === "delivery" ? "b-out" : "b-served", out: "b-served" };
+      return { next: flow[o.status], label: labels[o.status], cls: classes[o.status] };
     }
 
     function render() {
@@ -101,30 +141,40 @@
       document.getElementById("empty").style.display = active.length ? "none" : "block";
 
       active.forEach((o) => {
-        const next = { new: "preparing", preparing: "ready", ready: "served" }[o.status];
-        const label = { new: "Start preparing", preparing: "Mark ready", ready: "Mark served" }[o.status];
-        const cls = { new: "b-prep", preparing: "b-ready", ready: "b-served" }[o.status];
-
+        const step = nextStep(o);
         const isUpi = o.payMethod === "upi";
         const paid = o.paymentStatus === "paid";
-        const payLabel = isUpi
-          ? "📱 UPI · ₹" + o.total
-          : paid ? "✅ Cash received" : "💵 Cash · unpaid";
+        const payLabel = paid
+          ? (isUpi ? "✅ Paid · UPI" : "✅ Cash received")
+          : (isUpi ? "📱 UPI · confirm payment" : "💵 Cash · unpaid");
 
-        const statusButton = next
-          ? `<button class="${cls}" data-id="${o.id}" data-next="${next}">${label}</button>`
+        const statusButton = step.next
+          ? `<button class="${step.cls}" data-id="${o.id}" data-next="${step.next}">${step.label}</button>`
           : "";
-        const payButton = (!isUpi && !paid)
+        const payButton = !paid
           ? `<button class="b-pay" data-id="${o.id}" data-pay="1">Mark paid ₹${o.total}</button>`
           : "";
+
+        const title = o.type === "delivery" ? "🛵 Delivery" : o.type === "pickup" ? "🥡 Pickup" : "Table " + esc(o.table);
+        const customer = o.type === "dine_in" ? "" : `
+          <div class="cust">
+            <strong>${esc(o.customerName)}</strong> ·
+            <a href="tel:+91${esc(o.customerPhone)}">${esc(o.customerPhone)}</a>
+            ${o.type === "delivery" ? "<br>" + esc(o.address) : ""}
+            <br><span class="when">${o.type === "delivery" ? "Delivery" : "Pickup"}: ${esc(whenText(o))}</span>
+          </div>`;
+        const noteLine = o.notes ? `<div class="note">📝 ${esc(o.notes)}</div>` : "";
+        const feeText = o.deliveryFee > 0 ? " (incl. delivery ₹" + o.deliveryFee + ")" : "";
 
         const div = document.createElement("div");
         div.className = "card " + o.status;
         div.innerHTML = `
-          <div class="top"><span>Table ${esc(o.table)}</span><span class="badge">${o.status}</span></div>
-          <span class="pay-badge ${(isUpi || paid) ? "paid" : "unpaid"}">${payLabel}</span>
+          <div class="top"><span>${title}</span><span class="badge">${o.status === "out" ? "out for delivery" : esc(o.status)}</span></div>
+          <span class="pay-badge ${paid ? "paid" : "unpaid"}">${payLabel}</span>
+          ${customer}
           <ul>${o.items.map((i) => `<li>${i.qty} × ${esc(i.name)}</li>`).join("")}</ul>
-          <div class="total">Order #${o.id} · ₹${o.total}</div>
+          ${noteLine}
+          <div class="total">Order #${o.id} · ₹${o.total}${feeText}</div>
           ${statusButton}
           ${payButton}`;
         box.appendChild(div);
