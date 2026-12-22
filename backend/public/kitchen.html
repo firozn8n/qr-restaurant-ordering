@@ -9,7 +9,7 @@
     body { margin: 0; font-family: system-ui, sans-serif; background: #1c1917; color: #fff; }
     header { padding: 16px 20px; background: #292524; font-size: 22px; font-weight: 700; overflow: hidden; }
     #soundBtn { width: auto; float: right; margin: 0; padding: 6px 12px; font-size: 14px; background: #475569; }
-    #orders { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; padding: 16px; }
+    #orders, #laterOrders { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; padding: 16px; }
     .card { background: #fff; color: #222; border-radius: 12px; padding: 14px; border-top: 8px solid #dc2626; }
     .card.preparing { border-top-color: #f59e0b; }
     .card.ready { border-top-color: #16a34a; }
@@ -34,18 +34,41 @@
     .b-served { background: #475569; }
     .b-pay { background: #1d4ed8; }
     #empty { text-align: center; padding: 60px; color: #a8a29e; }
+    #laterBox { padding: 0 16px 24px; border-top: 1px solid #44403c; margin-top: 8px; }
+    #laterTitle { margin: 18px 4px 0; font-size: 18px; color: #fbbf24; }
+    #laterOrders { padding: 12px 0 0; }
+    .card.later { border-top-color: #a8a29e; }
   </style>
 </head>
 <body>
   <header>👨‍🍳 Kitchen &amp; Cashier <button id="soundBtn">🔔 Enable sound</button></header>
   <div id="empty">Waiting for orders...</div>
   <div id="orders"></div>
+  <div id="laterBox" style="display:none">
+    <h2 id="laterTitle"></h2>
+    <div id="laterOrders"></div>
+  </div>
 
   <script src="/socket.io/socket.io.js"></script>
   <script>
     const socket = io();
     let orders = [];
     let audioCtx = null;
+    let tzMinutes = 330;                 // the restaurant's clock (India = UTC+5:30), read from the server
+    const LEAD_MS = 60 * 60 * 1000;      // a scheduled order moves up this long before its time
+    const dueAnnounced = new Set();      // scheduled orders already announced as due
+
+    // When is a scheduled pickup due, as a real moment in time?
+    function dueTime(o) {
+      if (!o.scheduledFor) return null;
+      const asIfUtc = Date.parse(o.scheduledFor.slice(0, 10) + "T" + o.scheduledFor.slice(11, 16) + ":00Z");
+      return asIfUtc - tzMinutes * 60000;
+    }
+    // Waiting for later: scheduled, not started, and more than an hour away
+    function isLater(o) {
+      const due = dueTime(o);
+      return due !== null && o.status === "new" && due - Date.now() > LEAD_MS;
+    }
 
     // Makes any text safe to put inside the page (customers type some of it)
     function esc(s) {
@@ -112,6 +135,7 @@
       const res = await fetch("/api/orders");
       if (res.status === 401) { location.href = "/login"; return; }
       orders = await res.json();
+      orders.forEach((o) => { if (o.scheduledFor && !isLater(o)) dueAnnounced.add(o.id); });
       render();
     }
 
@@ -134,56 +158,87 @@
       return { next: flow[o.status], label: labels[o.status], cls: classes[o.status] };
     }
 
-    function render() {
-      const box = document.getElementById("orders");
-      box.innerHTML = "";
-      const active = orders.filter((o) => !isFinished(o));
-      document.getElementById("empty").style.display = active.length ? "none" : "block";
+    function cardFor(o, later) {
+      const step = nextStep(o);
+      const isUpi = o.payMethod === "upi";
+      const paid = o.paymentStatus === "paid";
+      const payLabel = paid
+        ? (isUpi ? "✅ Paid · UPI" : "✅ Cash received")
+        : (isUpi ? "📱 UPI · confirm payment" : "💵 Cash · unpaid");
 
-      active.forEach((o) => {
-        const step = nextStep(o);
-        const isUpi = o.payMethod === "upi";
-        const paid = o.paymentStatus === "paid";
-        const payLabel = paid
-          ? (isUpi ? "✅ Paid · UPI" : "✅ Cash received")
-          : (isUpi ? "📱 UPI · confirm payment" : "💵 Cash · unpaid");
+      const statusButton = step.next
+        ? `<button class="${step.cls}" data-id="${o.id}" data-next="${step.next}">${step.label}</button>`
+        : "";
+      const payButton = !paid
+        ? `<button class="b-pay" data-id="${o.id}" data-pay="1">Mark paid ₹${o.total}</button>`
+        : "";
 
-        const statusButton = step.next
-          ? `<button class="${step.cls}" data-id="${o.id}" data-next="${step.next}">${step.label}</button>`
-          : "";
-        const payButton = !paid
-          ? `<button class="b-pay" data-id="${o.id}" data-pay="1">Mark paid ₹${o.total}</button>`
-          : "";
+      const title = o.type === "delivery" ? "🛵 Delivery" : o.type === "pickup" ? "🥡 Pickup" : "Table " + esc(o.table);
+      const customer = o.type === "dine_in" ? "" : `
+        <div class="cust">
+          <strong>${esc(o.customerName)}</strong> ·
+          <a href="tel:+91${esc(o.customerPhone)}">${esc(o.customerPhone)}</a>
+          ${o.type === "delivery" ? "<br>" + esc(o.address) : ""}
+          <br><span class="when">${o.type === "delivery" ? "Delivery" : "Pickup"}: ${esc(whenText(o))}</span>
+        </div>`;
+      const noteLine = o.notes ? `<div class="note">📝 ${esc(o.notes)}</div>` : "";
+      const feeText = o.deliveryFee > 0 ? " (incl. delivery ₹" + o.deliveryFee + ")" : "";
 
-        const title = o.type === "delivery" ? "🛵 Delivery" : o.type === "pickup" ? "🥡 Pickup" : "Table " + esc(o.table);
-        const customer = o.type === "dine_in" ? "" : `
-          <div class="cust">
-            <strong>${esc(o.customerName)}</strong> ·
-            <a href="tel:+91${esc(o.customerPhone)}">${esc(o.customerPhone)}</a>
-            ${o.type === "delivery" ? "<br>" + esc(o.address) : ""}
-            <br><span class="when">${o.type === "delivery" ? "Delivery" : "Pickup"}: ${esc(whenText(o))}</span>
-          </div>`;
-        const noteLine = o.notes ? `<div class="note">📝 ${esc(o.notes)}</div>` : "";
-        const feeText = o.deliveryFee > 0 ? " (incl. delivery ₹" + o.deliveryFee + ")" : "";
-
-        const div = document.createElement("div");
-        div.className = "card " + o.status;
-        div.innerHTML = `
-          <div class="top"><span>${title}</span><span class="badge">${o.status === "out" ? "out for delivery" : esc(o.status)}</span></div>
-          <span class="pay-badge ${paid ? "paid" : "unpaid"}">${payLabel}</span>
-          ${customer}
-          <ul>${o.items.map((i) => `<li>${i.qty} × ${esc(i.name)}</li>`).join("")}</ul>
-          ${noteLine}
-          <div class="total">Order #${o.id} · ₹${o.total}${feeText}</div>
-          ${statusButton}
-          ${payButton}`;
-        box.appendChild(div);
-      });
+      const div = document.createElement("div");
+      div.className = "card " + (later ? "later" : o.status);
+      div.innerHTML = `
+        <div class="top"><span>${title}</span><span class="badge">${later ? "scheduled" : o.status === "out" ? "out for delivery" : esc(o.status)}</span></div>
+        <span class="pay-badge ${paid ? "paid" : "unpaid"}">${payLabel}</span>
+        ${customer}
+        <ul>${o.items.map((i) => `<li>${i.qty} × ${esc(i.name)}</li>`).join("")}</ul>
+        ${noteLine}
+        <div class="total">Order #${o.id} · ₹${o.total}${feeText}</div>
+        ${statusButton}
+        ${payButton}`;
+      return div;
     }
 
-    document.getElementById("orders").addEventListener("click", async (e) => {
+    function render() {
+      const live = document.getElementById("orders");
+      const laterBox = document.getElementById("laterBox");
+      const laterGrid = document.getElementById("laterOrders");
+      live.innerHTML = "";
+      laterGrid.innerHTML = "";
+
+      const open = orders.filter((o) => !isFinished(o));
+      const later = open.filter(isLater).sort((x, y) => dueTime(x) - dueTime(y));
+      const now = open.filter((o) => !isLater(o));
+
+      now.forEach((o) => live.appendChild(cardFor(o, false)));
+      later.forEach((o) => laterGrid.appendChild(cardFor(o, true)));
+
+      laterBox.style.display = later.length ? "block" : "none";
+      document.getElementById("laterTitle").textContent = "⏰ Scheduled for later (" + later.length + ")";
+
+      const empty = document.getElementById("empty");
+      empty.style.display = now.length ? "none" : "block";
+      empty.textContent = later.length ? "No live orders right now" : "Waiting for orders...";
+    }
+
+    // Every 30 seconds: move scheduled orders up when they are due, and remind the kitchen
+    function tick() {
+      orders.forEach((o) => {
+        if (o.scheduledFor && o.status === "new" && !isFinished(o) && !isLater(o) && !dueAnnounced.has(o.id)) {
+          dueAnnounced.add(o.id);
+          beep();
+          announce(
+            "Reminder. " + (o.type === "delivery" ? "Delivery" : "Pickup") + " order " + o.id + " is due at " + slotTime(o.scheduledFor) +
+            ". " + o.items.slice(0, 4).map((i) => i.qty + " " + i.name).join(", ") + "."
+          );
+        }
+      });
+      render();
+    }
+    setInterval(tick, 30000);
+
+    document.addEventListener("click", async (e) => {
       const btn = e.target.closest("button");
-      if (!btn) return;
+      if (!btn || !btn.dataset.id) return;
       if (btn.dataset.pay) {
         await fetch("/api/orders/" + btn.dataset.id + "/payment", {
           method: "PATCH",
@@ -201,6 +256,7 @@
 
     socket.on("new-order", (order) => {
       orders.push(order);
+      if (order.scheduledFor && !isLater(order)) dueAnnounced.add(order.id);
       render();
       beep();
       announce(orderAnnouncement(order));
@@ -212,6 +268,11 @@
       else orders.push(order);
       render();
     });
+
+    fetch("/api/config")
+      .then((r) => r.json())
+      .then((c) => { if (typeof c.tzMinutes === "number") { tzMinutes = c.tzMinutes; render(); } })
+      .catch(() => {});
 
     load();
   </script>

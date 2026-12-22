@@ -457,6 +457,7 @@ app.get("/api/config", (req, res) => {
     prepMinutes: PREP_MINUTES,
     openNow: isOpenNow(),
     today: localStamp(localNow()).slice(0, 10),
+    tzMinutes: envNumber("REPORT_TZ_MINUTES", 330),
     pickupSlots: pickupSlots(),
   });
 });
