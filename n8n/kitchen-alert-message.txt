@@ -1,0 +1,29 @@
+={{ (() => {
+  const o = $json.body;
+  const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+  const when = (s) => {
+    const d = s.slice(0, 10), t = s.slice(11, 16).split(":").map(Number);
+    return Number(d.slice(8)) + " " + months[Number(d.slice(5, 7)) - 1] + ", " + ((t[0] % 12) || 12) + ":" + String(t[1]).padStart(2, "0") + " " + (t[0] >= 12 ? "PM" : "AM");
+  };
+  const remote = o.type === "delivery" || o.type === "pickup";
+  let head;
+  if (o.type === "delivery") head = "🛵 <b>New DELIVERY order #" + o.id + "</b>";
+  else if (o.type === "pickup") head = "🥡 <b>New PICKUP order #" + o.id + "</b>";
+  else head = "🍽️ <b>New order #" + o.id + "</b>\nTable " + esc(o.table);
+  const lines = [head];
+  if (remote) {
+    lines.push("");
+    lines.push("👤 " + esc(o.customerName));
+    lines.push("📞 " + esc(o.customerPhone));
+    if (o.type === "delivery") lines.push("📍 " + esc(o.address));
+    lines.push("⏰ " + (o.type === "delivery" ? "Delivery: " : "Pickup: ") + (o.scheduledFor ? when(o.scheduledFor) : "as soon as possible"));
+  }
+  lines.push("");
+  lines.push(o.items.map((i) => i.qty + " × " + esc(i.name)).join("\n"));
+  if (o.notes) lines.push("", "📝 " + esc(o.notes));
+  lines.push("");
+  lines.push("Total: ₹" + o.total + (o.deliveryFee > 0 ? " (incl. delivery ₹" + o.deliveryFee + ")" : ""));
+  lines.push((o.payMethod === "upi" ? "📱 UPI" : "💵 Cash") + " · " + (o.paymentStatus === "paid" ? "paid" : "NOT paid yet"));
+  return lines.join("\n");
+})() }}

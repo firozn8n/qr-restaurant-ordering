@@ -1,0 +1,28 @@
+# Copy this file to docker-compose.yml and change the values marked CHANGE.
+# It assumes Traefik is already running and shares a Docker network with this app.
+services:
+  order-app:
+    build: ./backend
+    container_name: qr-order
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env            # create from backend/.env.example, never commit it
+    volumes:
+      - qr_data:/data             # database and dish photos live here
+    networks:
+      - proxy
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy                                        # CHANGE: your Traefik network
+      - traefik.http.routers.orderapp.rule=Host(`order.example.com`)        # CHANGE: your domain
+      - traefik.http.routers.orderapp.entrypoints=websecure
+      - traefik.http.routers.orderapp.tls=true
+      - traefik.http.routers.orderapp.tls.certresolver=letsencrypt          # CHANGE: your certificate resolver
+      - traefik.http.services.orderapp.loadbalancer.server.port=3000
+
+volumes:
+  qr_data:
+
+networks:
+  proxy:                          # CHANGE: the name of your Traefik network
+    external: true

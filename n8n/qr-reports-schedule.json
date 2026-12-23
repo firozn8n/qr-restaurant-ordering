@@ -1,0 +1,154 @@
+{
+  "name": "QR sales reports (daily, weekly, monthly)",
+  "nodes": [
+    {
+      "parameters": {},
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            { "field": "days", "daysInterval": 1, "triggerAtHour": 8, "triggerAtMinute": 0 }
+          ]
+        }
+      },
+      "name": "Every day 8:00 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 200]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            { "field": "weeks", "weeksInterval": 1, "triggerAtDay": [1], "triggerAtHour": 8, "triggerAtMinute": 5 }
+          ]
+        }
+      },
+      "name": "Every Monday 8:05 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 400]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            { "field": "months", "monthsInterval": 1, "triggerAtDayOfMonth": 1, "triggerAtHour": 8, "triggerAtMinute": 10 }
+          ]
+        }
+      },
+      "name": "1st of month 8:10 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 600]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "a1", "name": "period", "value": "yesterday", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Period: yesterday",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [240, 200]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "b1", "name": "period", "value": "last_week", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Period: last week",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "c1", "name": "period", "value": "last_month", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Period: last month",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [240, 600]
+    },
+    {
+      "parameters": {
+        "url": "http://qr-order:3000/api/report",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "period", "value": "={{ $json.period || 'today' }}" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Get report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [520, 300]
+    },
+    {
+      "parameters": {
+        "chatId": "PASTE_YOUR_CHAT_ID_HERE",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "name": "Send to Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [760, 300]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "Get report", "type": "main", "index": 0 }]]
+    },
+    "Every day 8:00 AM": {
+      "main": [[{ "node": "Period: yesterday", "type": "main", "index": 0 }]]
+    },
+    "Every Monday 8:05 AM": {
+      "main": [[{ "node": "Period: last week", "type": "main", "index": 0 }]]
+    },
+    "1st of month 8:10 AM": {
+      "main": [[{ "node": "Period: last month", "type": "main", "index": 0 }]]
+    },
+    "Period: yesterday": {
+      "main": [[{ "node": "Get report", "type": "main", "index": 0 }]]
+    },
+    "Period: last week": {
+      "main": [[{ "node": "Get report", "type": "main", "index": 0 }]]
+    },
+    "Period: last month": {
+      "main": [[{ "node": "Get report", "type": "main", "index": 0 }]]
+    },
+    "Get report": {
+      "main": [[{ "node": "Send to Telegram", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  }
+}
