@@ -6,6 +6,20 @@ It is a full-stack project with real-time updates, an admin panel, n8n automatio
 
 > **Status:** deployed on my own VPS and demoed to a local restaurant. It is a working demo, not yet in use by a restaurant. See [Known limitations](#known-limitations).
 
+## Screenshots
+
+| Guest menu | Menu editor |
+|---|---|
+| <img src="docs/screenshots/guest-menu.png" alt="Guest menu with categories and dish photos" width="420"> | <img src="docs/screenshots/admin.png" alt="Admin menu editor with photo upload" width="420"> |
+
+**Kitchen screen:** dine-in, delivery and pickup orders, with pickups booked for later waiting in their own section.
+
+<img src="docs/screenshots/kitchen.png" alt="Kitchen screen with dine-in, delivery and pickup orders and a Scheduled for later section" width="860">
+
+**Telegram:** the alert for a new delivery order, and a daily sales report, both sent by n8n.
+
+<img src="docs/screenshots/telegram-alert.png" alt="Telegram alert for a delivery order with customer details, and a daily sales report" width="460">
+
 ## Features
 
 **For guests**
